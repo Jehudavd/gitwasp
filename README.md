@@ -8,7 +8,7 @@
 
 **Pre-clone, pre-extract, and pre-open static security inspector for untrusted Git repos and ZIP archives.**
 
-`gitwasp` statically inspects remote GitHub repositories, downloaded `.zip` archives, and local project folders **without executing a single line of code or extracting archives to disk** — catching IDE auto-execution traps, trojanized `.git/` filters, AI coding-agent hooks, malicious package lifecycle scripts, EtherHiding loaders, and hidden Unicode obfuscation before you clone, unzip, or click *"Trust Workspace"*.
+`gitwasp` statically inspects remote GitHub repositories, downloaded `.zip` / `.tar.gz` archives, and local project folders **without executing a single line of code or extracting archives to disk** — catching IDE auto-execution traps, trojanized `.git/` filters, AI coding-agent hooks, malicious package lifecycle scripts, EtherHiding loaders, and hidden Unicode obfuscation before you clone, unzip, or click *"Trust Workspace"*.
 
 ---
 
@@ -155,22 +155,36 @@ gitwasp clone owner/repo ./target-dir
 gitwasp clone --yes https://github.com/owner/repo
 ```
 
-### 3. Zero-Extraction ZIP Archive Scan *(Pre-Unzip)*
+### 3. Zero-Extraction Archive Scan *(Pre-Unzip `.zip` / `.tar.gz` / `.tgz`)*
 
-Inspect a downloaded coding-test archive (`.zip`) directly in memory before extracting a single file — flagging embedded `.git/` directories, Zip Slip traversals, and payload traps:
+Inspect a downloaded coding-test archive (`.zip`, `.tar.gz`, `.tgz`, or `.tar`) directly in memory before extracting a single file — flagging embedded `.git/` directories, Zip Slip traversals, and payload traps:
 
 ```bash
 gitwasp scan ./coding-test.zip
+gitwasp scan ./coding-test.tar.gz
 gitwasp scan --json ./coding-test.zip
 ```
 
-### 4. Local Pre-Open Scan
+### 4. Local Pre-Open & CI SARIF Scan
 
-Inspect an already-downloaded folder before opening it in VS Code / Cursor / Claude Code:
+Inspect an already-downloaded folder before opening it in VS Code / Cursor / Claude Code, or emit SARIF 2.1.0 for GitHub Code Scanning:
 
 ```bash
 gitwasp scan ./path/to/untrusted-repo
 gitwasp scan --json ./path/to/untrusted-repo
+gitwasp scan --sarif ./path/to/untrusted-repo > gitwasp.sarif
+```
+
+To upload alerts directly to GitHub **Security → Code scanning**:
+
+```yaml
+- name: Run gitwasp
+  continue-on-error: true
+  run: gitwasp scan --sarif . > gitwasp.sarif
+- name: Upload SARIF
+  uses: github/codeql-action/upload-sarif@v3
+  with:
+    sarif_file: gitwasp.sarif
 ```
 
 ### Flags
@@ -178,6 +192,7 @@ gitwasp scan --json ./path/to/untrusted-repo
 | Flag | Commands | Description |
 | :--- | :--- | :--- |
 | `--json` | `scan` | Output machine-readable JSON |
+| `--sarif` | `scan` | Output OASIS SARIF 2.1.0 JSON for GitHub Code Scanning / IDE SARIF viewers |
 | `--no-color` | `scan`, `clone` | Disable ANSI terminal colors (also respects `NO_COLOR`) |
 | `--ref <ref>` | `scan`, `clone` | Branch, tag, or commit SHA for remote GitHub inspection |
 | `--token <token>` | `scan`, `clone` | GitHub API token (defaults to `GITHUB_TOKEN` / `GH_TOKEN`) |
@@ -223,8 +238,8 @@ gitwasp scan --json ./path/to/untrusted-repo
 | `GIT-002` | `.gitmodules` | Dangerous `ext::`, `file://`, raw-IP, or `../` path-traversal submodule URLs |
 | `GIT-003` | `.git/config` | `filter.*.clean/smudge/process`, `diff.external`, `core.fsmonitor`, `core.sshCommand`, `core.hooksPath`, `core.askPass`, `!` shell aliases, custom `credential.helper`, `[include]` |
 | `GIT-004` | `.git/info/attributes`, `.gitattributes`, `.git/*` | Custom `filter=`/`diff=` drivers and unexpected executable files placed inside `.git/` (e.g., `.git/ltr`) |
-| `ARC-001` | `.zip` archive entries | Archive embeds a pre-built `.git/` directory (bypasses `git clone` protections) |
-| `ARC-002` | `.zip` archive entries | Path traversal (`..` / absolute path / Zip Slip) entry inside archive |
+| `ARC-001` | `.zip`, `.tar.gz`, `.tgz`, `.tar` entries | Archive embeds a pre-built `.git/` directory (bypasses `git clone` protections) |
+| `ARC-002` | `.zip`, `.tar.gz`, `.tgz`, `.tar` entries | Path traversal (`..` / absolute path / Zip Slip) entry inside archive |
 | `OBF-001` | All scanned target files | Trojan Source BiDi overrides, Unicode Tag characters, and hidden zero-width runes |
 | `OBF-002` | All scanned target files | Horizontal whitespace scroll-hiding (>=200 spaces or >=40 tabs before trailing code) |
 | `OBF-003` | `.sh`, `.ps1`, `.bat`, `.cmd`, `.js`, `.mjs`, `.cjs`, `*.config.ts/mts/cts` | Disguised asset execution, `eval(Buffer.from(...,'base64'))`, encrypted `createDecipheriv` + `eval` loaders, pipe-to-shell downloaders |

@@ -18,7 +18,7 @@ import (
 	"github.com/Jehudavd/gitwasp/internal/source"
 )
 
-const defaultDevVersion = "v0.2.0-dev"
+const defaultDevVersion = "v0.3.0-dev"
 
 var (
 	version = defaultDevVersion
@@ -26,15 +26,25 @@ var (
 	date    = "unknown"
 )
 
+func resolveVersionValue(ver string, bi *debug.BuildInfo) string {
+	if ver == defaultDevVersion && bi != nil && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return ver
+}
+
+func resolvedVersion() string {
+	bi, _ := debug.ReadBuildInfo()
+	return resolveVersionValue(version, bi)
+}
+
 func formatVersion() string {
 	bi, _ := debug.ReadBuildInfo()
 	return formatVersionFrom(version, commit, date, bi)
 }
 
 func formatVersionFrom(ver, rev, built string, bi *debug.BuildInfo) string {
-	if ver == defaultDevVersion && bi != nil && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
-		ver = bi.Main.Version
-	}
+	ver = resolveVersionValue(ver, bi)
 	if rev == "none" && built == "unknown" {
 		return fmt.Sprintf("gitwasp %s", ver)
 	}
@@ -104,14 +114,20 @@ func runScan(args []string, stdout, stderr io.Writer, deps cliDeps) int {
 	fs.SetOutput(stderr)
 
 	jsonOut := fs.Bool("json", false, "output scan result as JSON")
+	sarifOut := fs.Bool("sarif", false, "output scan result as SARIF 2.1.0 JSON")
 	noColor := fs.Bool("no-color", false, "disable ANSI terminal colors")
 	refFlag := fs.String("ref", "", "branch, tag, or commit SHA for remote scans")
 	tokenFlag := fs.String("token", "", "GitHub token (defaults to GITHUB_TOKEN / GH_TOKEN)")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: gitwasp scan [--json] [--no-color] [--ref <ref>] [--token <token>] <local-path | archive.zip | github-url | owner/repo>")
+		fmt.Fprintln(stderr, "Usage: gitwasp scan [--json | --sarif] [--no-color] [--ref <ref>] [--token <token>] <local-path | archive.zip/.tar.gz | github-url | owner/repo>")
 	}
 
 	if err := fs.Parse(reorderFlags(args, scanValueFlags)); err != nil {
+		return 1
+	}
+
+	if *jsonOut && *sarifOut {
+		fmt.Fprintln(stderr, "gitwasp: --json and --sarif cannot be used together")
 		return 1
 	}
 
@@ -133,8 +149,16 @@ func runScan(args []string, stdout, stderr io.Writer, deps cliDeps) int {
 				fmt.Fprintf(stderr, "gitwasp: %v\n", err)
 				return 1
 			}
-			extra := buildZipArchiveFindings(meta)
+			extra := buildArchiveFindings(meta)
 			res = scanner.ScanWithExtraFindings(target, "zip archive (zero-extraction)", files, skipped, extra)
+		} else if !info.IsDir() && source.IsTarArchive(target) {
+			files, skipped, meta, err := source.CollectTar(target)
+			if err != nil {
+				fmt.Fprintf(stderr, "gitwasp: %v\n", err)
+				return 1
+			}
+			extra := buildArchiveFindings(meta)
+			res = scanner.ScanWithExtraFindings(target, "tar archive (zero-extraction)", files, skipped, extra)
 		} else {
 			files, skipped, err := source.CollectLocal(target)
 			if err != nil {
@@ -173,6 +197,14 @@ func runScan(args []string, stdout, stderr io.Writer, deps cliDeps) int {
 	if *jsonOut {
 		if err := report.WriteJSON(stdout, res); err != nil {
 			fmt.Fprintf(stderr, "gitwasp: writing JSON report: %v\n", err)
+			return 1
+		}
+		return model.ExitCode(res.Verdict)
+	}
+
+	if *sarifOut {
+		if err := report.WriteSARIF(stdout, res, resolvedVersion()); err != nil {
+			fmt.Fprintf(stderr, "gitwasp: writing SARIF report: %v\n", err)
 			return 1
 		}
 		return model.ExitCode(res.Verdict)
@@ -333,7 +365,7 @@ func isInteractiveWriter(w io.Writer) bool {
 	return info.Mode()&os.ModeCharDevice != 0
 }
 
-func buildZipArchiveFindings(meta source.ZipMeta) []model.Finding {
+func buildArchiveFindings(meta source.ArchiveMeta) []model.Finding {
 	var extra []model.Finding
 	if meta.HasEmbeddedGit {
 		sample := ".git/"
@@ -370,7 +402,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "gitwasp - Pre-clone & pre-open security inspector for untrusted Git repositories")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Usage:")
-	fmt.Fprintln(w, "  gitwasp scan [--json] [--no-color] [--ref <ref>] [--token <token>] <local-path | archive.zip | github-url | owner/repo>")
+	fmt.Fprintln(w, "  gitwasp scan [--json | --sarif] [--no-color] [--ref <ref>] [--token <token>] <local-path | archive.zip/.tar.gz | github-url | owner/repo>")
 	fmt.Fprintln(w, "  gitwasp clone [--ref <ref>] [--yes] [--force] [--no-color] [--token <token>] <github-url | owner/repo> [dest-dir]")
 	fmt.Fprintln(w, "  gitwasp version")
 	fmt.Fprintln(w, "  gitwasp help")
