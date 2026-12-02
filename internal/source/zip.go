@@ -17,14 +17,17 @@ import (
 // to protect against zip-bomb resource exhaustion (32 MiB).
 const MaxArchiveReadBytes = 32 * 1024 * 1024
 
-// ZipMeta summarizes archive-level structural hazards observed while inspecting
-// a ZIP file without extracting entries to disk.
-type ZipMeta struct {
+// ArchiveMeta summarizes archive-level structural hazards observed while inspecting
+// an archive file without extracting entries to disk.
+type ArchiveMeta struct {
 	HasEmbeddedGit   bool
 	EmbeddedGitPaths []string
 	HasZipSlip       bool
 	ZipSlipPaths     []string
 }
+
+// ZipMeta is kept as an alias for ArchiveMeta.
+type ZipMeta = ArchiveMeta
 
 // IsZipFile reports whether p ends with a .zip extension.
 func IsZipFile(p string) bool {
@@ -33,16 +36,16 @@ func IsZipFile(p string) bool {
 
 // CollectZip inspects entries inside zipPath purely in memory without writing
 // any extracted files to disk, guarding against zip bombs, symlinks, and Zip Slip.
-func CollectZip(zipPath string) ([]model.FileEntry, int, ZipMeta, error) {
+func CollectZip(zipPath string) ([]model.FileEntry, int, ArchiveMeta, error) {
 	r, err := zip.OpenReader(zipPath)
 	if err != nil {
-		return nil, 0, ZipMeta{}, fmt.Errorf("opening zip %q: %w", zipPath, err)
+		return nil, 0, ArchiveMeta{}, fmt.Errorf("opening zip %q: %w", zipPath, err)
 	}
 	defer r.Close()
 
 	files := make([]model.FileEntry, 0)
 	skipped := 0
-	var meta ZipMeta
+	var meta ArchiveMeta
 	var totalRead int64
 
 	for _, zf := range r.File {
@@ -120,7 +123,11 @@ func readZipEntryBounded(zf *zip.File, maxSize int64) ([]byte, bool, error) {
 	}
 	defer rc.Close()
 
-	data, err := io.ReadAll(io.LimitReader(rc, maxSize+1))
+	return readBoundedTextReader(rc, maxSize)
+}
+
+func readBoundedTextReader(r io.Reader, maxSize int64) ([]byte, bool, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxSize+1))
 	if err != nil {
 		return nil, false, err
 	}
