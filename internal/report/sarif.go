@@ -3,7 +3,6 @@ package report
 import (
 	"encoding/json"
 	"io"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -178,7 +177,7 @@ func mapSARIFSeverity(s model.Severity) (level, secSeverity string) {
 }
 
 func normalizeSARIFURI(raw string) string {
-	slash := filepath.ToSlash(strings.TrimSpace(raw))
+	slash := strings.ReplaceAll(strings.TrimSpace(raw), `\`, `/`)
 	slash = strings.TrimPrefix(slash, "./")
 	slash = strings.TrimLeft(slash, "/")
 	if slash == "" || slash == "." {
