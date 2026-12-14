@@ -1,0 +1,44 @@
+{
+  "name": "gitwasp",
+  "version": "0.0.0",
+  "description": "Pre-clone, pre-extract, and pre-open static security inspector for untrusted Git repos and archives (zero-dependency Go CLI)",
+  "license": "MIT",
+  "homepage": "https://github.com/Jehudavd/gitwasp",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Jehudavd/gitwasp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Jehudavd/gitwasp/issues"
+  },
+  "keywords": [
+    "security",
+    "devsecops",
+    "git",
+    "cli",
+    "static-analysis",
+    "supply-chain-security",
+    "sarif",
+    "vscode",
+    "claude"
+  ],
+  "bin": {
+    "gitwasp": "bin/gitwasp.js"
+  },
+  "files": [
+    "bin",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "@jehudavd/gitwasp-darwin-arm64": "0.0.0",
+    "@jehudavd/gitwasp-darwin-x64": "0.0.0",
+    "@jehudavd/gitwasp-linux-arm64": "0.0.0",
+    "@jehudavd/gitwasp-linux-x64": "0.0.0",
+    "@jehudavd/gitwasp-win32-arm64": "0.0.0",
+    "@jehudavd/gitwasp-win32-x64": "0.0.0"
+  }
+}
