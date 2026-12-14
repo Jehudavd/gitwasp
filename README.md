@@ -1,8 +1,12 @@
 <div align="center">
 
-<img src="assets/logo.png" alt="gitwasp logo" width="112" height="112" />
-
-# gitwasp
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/lockup-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/lockup-light.svg" />
+    <img src="assets/lockup-light.svg" alt="gitwasp" width="264" height="64" />
+  </picture>
+</h1>
 
 **Pre-clone, pre-extract, and pre-open static security inspector for untrusted Git repos and archives.**
 
@@ -31,7 +35,15 @@ No Go install required. If you have Node.js, try it on a real repo in one line:
 npx gitwasp scan cli/cli
 ```
 
-Swap `cli/cli` for any GitHub URL you want to check before cloning, or point it at a downloaded archive (nothing is extracted):
+Expected output on a clean repository:
+
+```text
+No workspace traps, AI hooks, or obfuscated payloads detected.
+----------------------------------------------------------------
+VERDICT: SAFE (0 Critical, 0 High, 0 Medium, 0 Low)
+```
+
+Swap `cli/cli` for any GitHub URL you want to check before cloning (set `GITHUB_TOKEN` if you hit GitHub's 60 req/hr unauthenticated limit), or point it at a downloaded archive (nothing is extracted):
 
 ```bash
 npx gitwasp scan ./your-file.zip
