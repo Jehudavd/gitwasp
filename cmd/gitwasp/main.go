@@ -18,7 +18,7 @@ import (
 	"github.com/Jehudavd/gitwasp/internal/source"
 )
 
-const defaultDevVersion = "v0.3.0-dev"
+const defaultDevVersion = "v0.4.0-dev"
 
 var (
 	version = defaultDevVersion

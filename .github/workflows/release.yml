@@ -5,13 +5,14 @@ on:
     tags:
       - "v*"
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   release:
     name: GoReleaser
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -31,3 +32,75 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAP_GITHUB_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+
+  publish-npm:
+    name: Publish npm packages
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Check npm publish configuration
+        id: check
+        env:
+          HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
+          USE_OIDC: ${{ vars.NPM_TRUSTED_PUBLISHING == 'true' }}
+        run: |
+          if [ "$HAS_NPM_TOKEN" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "mode=token" >> "$GITHUB_OUTPUT"
+          elif [ "$USE_OIDC" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "mode=oidc" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Notice: Neither NPM_TOKEN secret nor NPM_TRUSTED_PUBLISHING=true variable is configured; skipping npm publish."
+          fi
+
+      - name: Download release archives
+        if: steps.check.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dist-archives
+          gh release download "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --dir dist-archives \
+            --pattern "gitwasp_*" \
+            --pattern "checksums.txt"
+
+      - name: Build npm packages (SHA-256 verified, zero postinstall)
+        if: steps.check.outputs.enabled == 'true'
+        run: |
+          node scripts/build-npm.mjs \
+            --version "${GITHUB_REF_NAME}" \
+            --archives-dir dist-archives \
+            --out-dir dist-npm
+
+      - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
+        if: steps.check.outputs.mode == 'oidc'
+        run: npm install -g npm@latest
+
+      - name: Publish packages to npm with provenance
+        if: steps.check.outputs.enabled == 'true'
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          PUBLISH_MODE: ${{ steps.check.outputs.mode }}
+        run: |
+          if [ "$PUBLISH_MODE" = "token" ]; then
+            NPMRC_TMP=$(mktemp)
+            trap 'rm -f "$NPMRC_TMP"' EXIT
+            chmod 600 "$NPMRC_TMP"
+            printf '//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n' > "$NPMRC_TMP"
+            export NPM_CONFIG_USERCONFIG="$NPMRC_TMP"
+          fi
+          node scripts/publish-npm.mjs --packages-dir dist-npm --version "${GITHUB_REF_NAME}"
