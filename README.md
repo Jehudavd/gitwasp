@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/Jehudavd/gitwasp/actions/workflows/ci.yml/badge.svg)](https://github.com/Jehudavd/gitwasp/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Jehudavd/gitwasp)](https://github.com/Jehudavd/gitwasp/releases)
+[![npm](https://img.shields.io/npm/v/gitwasp)](https://www.npmjs.com/package/gitwasp)
 ![Go Version](https://img.shields.io/badge/go-1.26+-00ADD8?logo=go&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencies-zero%20(stdlib%20only)-brightgreen)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -111,17 +112,27 @@ scoop bucket add jehudavd https://github.com/Jehudavd/scoop-bucket
 scoop install jehudavd/gitwasp
 ```
 
-### Option 3: Install with Go
+### Option 3: npm / npx (macOS, Linux, Windows)
+
+Run directly without installing, or install globally — **zero npm dependencies, zero `postinstall` scripts**, and published with Sigstore provenance (platform binaries via `optionalDependencies`):
+
+```bash
+npx gitwasp scan https://github.com/owner/repo
+# or install globally
+npm install -g gitwasp
+```
+
+### Option 4: Install with Go
 
 ```bash
 go install github.com/Jehudavd/gitwasp/cmd/gitwasp@latest
 ```
 
-### Option 4: Download Prebuilt Binary
+### Option 5: Download Prebuilt Binary
 
 Download the static binary for Linux, macOS, or Windows (`amd64` / `arm64`) from [GitHub Releases](https://github.com/Jehudavd/gitwasp/releases) and verify via `checksums.txt`.
 
-### Option 5: Build from Source
+### Option 6: Build from Source
 
 ```bash
 git clone https://github.com/Jehudavd/gitwasp.git
@@ -211,7 +222,7 @@ To upload alerts directly to GitHub **Security → Code scanning**:
 
 ## Security & Privacy Guarantees
 
-- **Zero external dependencies:** Built exclusively with the Go standard library (`go.mod` has no `require` dependencies).
+- **Zero external dependencies:** Built exclusively with the Go standard library (`go.mod` has no `require` dependencies). The npm wrapper ships with zero runtime dependencies, zero `postinstall` scripts, and Sigstore provenance.
 - **Zero execution:** Target files are read strictly as bounded static data (`MaxFileSize = 512 KiB`, `MaxFiles = 2000`, binary files skipped).
 - **ReDoS-immune:** Uses Go's Thompson-NFA `regexp` engine with linear-time guarantees.
 - **Symlink-safe local traversal:** Never follows directory or file symlinks during local scans.
