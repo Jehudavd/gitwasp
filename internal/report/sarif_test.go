@@ -157,3 +157,47 @@ func TestWriteSARIFEmptyAndPopulated(t *testing.T) {
 		t.Fatalf("expected reference text in SARIF message")
 	}
 }
+
+func TestWriteSARIFNormalizesEdgeURIs(t *testing.T) {
+	cases := []struct {
+		input string
+		want  string
+	}{
+		{input: "///sub/a.sh", want: "sub/a.sh"},
+		{input: "", want: ".gitwasp"},
+		{input: ".", want: ".gitwasp"},
+	}
+
+	for _, tc := range cases {
+		var buf bytes.Buffer
+		res := model.ScanResult{
+			Verdict: model.VerdictWarn,
+			Findings: []model.Finding{
+				{
+					RuleID:   "TEST-001",
+					Title:    "URI test",
+					Severity: model.SeverityLow,
+					File:     tc.input,
+					Detail:   "check uri normalization",
+				},
+			},
+		}
+
+		if err := report.WriteSARIF(&buf, res, "v0.3.0"); err != nil {
+			t.Fatalf("WriteSARIF(%q): %v", tc.input, err)
+		}
+
+		var raw map[string]any
+		if err := json.Unmarshal(buf.Bytes(), &raw); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+
+		run0 := raw["runs"].([]any)[0].(map[string]any)
+		res0 := run0["results"].([]any)[0].(map[string]any)
+		phys := res0["locations"].([]any)[0].(map[string]any)["physicalLocation"].(map[string]any)
+		got := phys["artifactLocation"].(map[string]any)["uri"].(string)
+		if got != tc.want {
+			t.Errorf("WriteSARIF uri for %q = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}
