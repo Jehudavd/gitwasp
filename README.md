@@ -1,19 +1,52 @@
+<div align="center">
+
+<img src="assets/logo.png" alt="gitwasp logo" width="112" height="112" />
+
 # gitwasp
+
+**Pre-clone, pre-extract, and pre-open static security inspector for untrusted Git repos and archives.**
 
 [![CI](https://github.com/Jehudavd/gitwasp/actions/workflows/ci.yml/badge.svg)](https://github.com/Jehudavd/gitwasp/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Jehudavd/gitwasp)](https://github.com/Jehudavd/gitwasp/releases)
 [![npm](https://img.shields.io/npm/v/gitwasp)](https://www.npmjs.com/package/gitwasp)
+![Zero Dependencies](https://img.shields.io/badge/deps-zero%20(stdlib%20only)-brightgreen)
 ![Go Version](https://img.shields.io/badge/go-1.26+-00ADD8?logo=go&logoColor=white)
-![Dependencies](https://img.shields.io/badge/dependencies-zero%20(stdlib%20only)-brightgreen)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Pre-clone, pre-extract, and pre-open static security inspector for untrusted Git repos and ZIP archives.**
+[Quick Try](#quick-try) · [How It Works](#how-it-works) · [Install](#installation) · [Usage](#usage) · [Rules](#detection-rules) · [Contributing](#contributing--security)
 
-`gitwasp` statically inspects remote GitHub repositories, downloaded `.zip` / `.tar.gz` archives, and local project folders **without executing a single line of code or extracting archives to disk** — catching IDE auto-execution traps, trojanized `.git/` filters, AI coding-agent hooks, malicious package lifecycle scripts, EtherHiding loaders, and hidden Unicode obfuscation before you clone, unzip, or click *"Trust Workspace"*.
+</div>
 
 ---
 
-## Example Output
+`gitwasp` inspects remote GitHub repositories, downloaded `.zip` / `.tar.gz` archives, and local project folders **without extracting files or executing a single line of code**. It catches hidden workspace traps, trojanized `.git/` filters, AI coding-agent hooks, suspicious lifecycle scripts, EtherHiding loaders, and invisible Unicode tricks before you clone, unzip, or click *"Trust Workspace"*.
+
+---
+
+## Quick Try
+
+No Go install required. If you have Node.js, try it on a real repo in one line:
+
+```bash
+npx gitwasp scan cli/cli
+```
+
+Swap `cli/cli` for any GitHub URL you want to check before cloning, or point it at a downloaded archive (nothing is extracted):
+
+```bash
+npx gitwasp scan ./your-file.zip
+```
+
+> Zero npm runtime dependencies, **zero `postinstall` scripts**, SHA-256 verified binaries, and Sigstore provenance.
+
+<div align="center">
+
+<img src="assets/demo-scan.svg" alt="gitwasp scanning a malicious test repository and reporting CRITICAL and HIGH findings with VERDICT: DANGER" width="820" />
+
+</div>
+
+<details>
+<summary><strong>See full text output &amp; zero-extraction <code>.zip</code> example</strong></summary>
 
 ```text
 $ gitwasp scan ./testdata/malicious-repo
@@ -51,8 +84,6 @@ Files  : 9 scanned, 0 skipped
 VERDICT: DANGER (8 Critical, 5 High, 0 Medium, 0 Low)
 ```
 
-### Zero-Extraction ZIP Archive Scan (`v0.2.0+`)
-
 ```text
 $ gitwasp scan ./coding-test.zip
 
@@ -81,45 +112,69 @@ Files  : 5 scanned, 0 skipped
 VERDICT: DANGER (6 Critical, 1 High, 0 Medium, 0 Low)
 ```
 
+</details>
+
+---
+
+## How It Works
+
+```mermaid
+flowchart LR
+    A["GitHub repo URL"] --> E["gitwasp<br/>(in-memory, zero execution)"]
+    B[".zip / .tar.gz / .tgz"] --> E
+    C["Local folder"] --> E
+    E --> S["SAFE · exit 0"]
+    E --> W["WARN · exit 1"]
+    E --> D["DANGER · exit 2"]
+```
+
+| When to run it | Command | What stays safe |
+| :--- | :--- | :--- |
+| **Before cloning** a GitHub repo | `gitwasp scan owner/repo` | Reads prioritized files over the GitHub API; zero bytes written to disk |
+| **Instead of `git clone`** | `gitwasp clone owner/repo` | Blocks `DANGER`, prompts on `WARN`, checks local Git version for clone CVEs |
+| **Before unzipping** a coding test | `gitwasp scan ./file.zip` | Inspects `.zip`, `.tar.gz`, `.tgz`, `.tar` in memory without extracting |
+| **Before opening** in VS Code / Cursor / Claude Code | `gitwasp scan ./folder` | Skips symlinks, binaries, and oversized files; never executes target code |
+| **In CI / GitHub Actions** | `gitwasp scan --sarif . > gitwasp.sarif` | Uploads OASIS SARIF 2.1.0 alerts directly to **Security → Code scanning** |
+
 ---
 
 ## Why `gitwasp`?
 
-Developer-targeted attacks (such as fake take-home coding interviews and supply-chain lures) hide code execution inside workspace config files that editors, package managers, and AI coding agents process automatically:
+Whether you're reviewing a take-home coding test, cloning a repo to experiment with an AI coding agent, or onboarding onto an unfamiliar codebase, modern lures often run **before you ever type `npm run dev`**:
 
 - **`.vscode/tasks.json`** with `"runOn": "folderOpen"` and hidden terminals
 - **`.claude/settings.json`** `SessionStart` hooks and `ANTHROPIC_BASE_URL` overrides (`CVE-2025-59536`, `CVE-2026-21852`)
 - **`.mcp.json` / `.cursor/mcp.json`** shell-invoking MCP servers and **`AGENTS.md` / `CLAUDE.md` / `.cursorrules`** indirect prompt injections
 - **`package.json`** `postinstall` / `preinstall` obfuscated scripts and rogue **`.npmrc`** registries
 - **`.githooks/*`**, **`.gitmodules`**, **`.git/info/attributes`**, and **`.git/config`** (`filter.*.clean/smudge`, `core.fsmonitor`, `core.sshCommand`, `core.hooksPath`, `diff.external`)
-- **Trojanized `.zip` archives** embedding pre-built `.git/` directories to bypass `git clone` safety boundaries
+- **Trojanized `.zip` / `.tar.gz` archives** embedding pre-built `.git/` directories to bypass `git clone` safety boundaries
 - **Trojan Source** BiDi overrides, zero-width Unicode, horizontal whitespace scroll-hiding, AES-GCM encrypted `eval` loaders, and **EtherHiding** blockchain C2 scripts
 
 ---
 
 ## Installation
 
-### Option 1: Homebrew (macOS & Linux)
+### Option 1: npm / npx (macOS, Linux, Windows)
+
+Run directly without installing, or install globally (**zero npm dependencies, zero `postinstall` scripts**, Sigstore provenance, platform binaries via `optionalDependencies`):
+
+```bash
+npx gitwasp scan cli/cli
+# or install globally
+npm install -g gitwasp
+```
+
+### Option 2: Homebrew (macOS & Linux)
 
 ```bash
 brew install --cask Jehudavd/tap/gitwasp
 ```
 
-### Option 2: Scoop (Windows)
+### Option 3: Scoop (Windows)
 
 ```powershell
 scoop bucket add jehudavd https://github.com/Jehudavd/scoop-bucket
 scoop install jehudavd/gitwasp
-```
-
-### Option 3: npm / npx (macOS, Linux, Windows)
-
-Run directly without installing, or install globally — **zero npm dependencies, zero `postinstall` scripts**, and published with Sigstore provenance (platform binaries via `optionalDependencies`):
-
-```bash
-npx gitwasp scan https://github.com/owner/repo
-# or install globally
-npm install -g gitwasp
 ```
 
 ### Option 4: Install with Go
@@ -146,19 +201,17 @@ go build -o gitwasp ./cmd/gitwasp
 
 ### 1. Remote Pre-Clone Scan *(Zero Local Write)*
 
-Inspect a GitHub repository via the GitHub REST API before cloning a single byte to disk:
-
 ```bash
 gitwasp scan https://github.com/owner/repo
 gitwasp scan owner/repo --ref main
 gitwasp scan --json https://github.com/owner/repo
 ```
 
-For private repositories or higher API rate limits, set `GITHUB_TOKEN` (or `GH_TOKEN`) or pass `--token`.
+For private repositories or higher API rate limits, set `GITHUB_TOKEN` (or `GH_TOKEN`) or pass `--token`. Unauthenticated scans check up to 40 prioritized config and script files.
 
 ### 2. Safe Clone Wrapper
 
-Drop-in wrapper around `git clone` that inspects the repository first, checks your local Git version for known clone RCEs, blocks automatically on `DANGER`, prompts on `WARN`, and clones with `git clone --no-local -- <url>` (without `--recurse-submodules`) when safe:
+Checks the repository first, warns on local Git versions affected by known clone RCEs, blocks automatically on `DANGER`, prompts on `WARN`, and clones with `git clone --no-local -- <url>` (without `--recurse-submodules`) when safe:
 
 ```bash
 gitwasp clone https://github.com/owner/repo
@@ -166,9 +219,7 @@ gitwasp clone owner/repo ./target-dir
 gitwasp clone --yes https://github.com/owner/repo
 ```
 
-### 3. Zero-Extraction Archive Scan *(Pre-Unzip `.zip` / `.tar.gz` / `.tgz`)*
-
-Inspect a downloaded coding-test archive (`.zip`, `.tar.gz`, `.tgz`, or `.tar`) directly in memory before extracting a single file — flagging embedded `.git/` directories, Zip Slip traversals, and payload traps:
+### 3. Zero-Extraction Archive Scan *(Pre-Unzip `.zip` / `.tar.gz` / `.tgz` / `.tar`)*
 
 ```bash
 gitwasp scan ./coding-test.zip
@@ -177,8 +228,6 @@ gitwasp scan --json ./coding-test.zip
 ```
 
 ### 4. Local Pre-Open & CI SARIF Scan
-
-Inspect an already-downloaded folder before opening it in VS Code / Cursor / Claude Code, or emit SARIF 2.1.0 for GitHub Code Scanning:
 
 ```bash
 gitwasp scan ./path/to/untrusted-repo
@@ -198,7 +247,7 @@ To upload alerts directly to GitHub **Security → Code scanning**:
     sarif_file: gitwasp.sarif
 ```
 
-### Flags
+### Flags & Exit Codes
 
 | Flag | Commands | Description |
 | :--- | :--- | :--- |
@@ -210,28 +259,40 @@ To upload alerts directly to GitHub **Security → Code scanning**:
 | `--yes` | `clone` | Proceed automatically on `WARN` without prompting |
 | `--force` | `clone` | Override `DANGER` block and clone anyway (unsafe) |
 
-### Exit Codes
-
-| Code | Verdict | Meaning |
+| Exit Code | Verdict | Meaning |
 | :--- | :--- | :--- |
 | `0` | `SAFE` | No findings detected |
 | `1` | `WARN` | Medium/Low findings detected, aborted clone, or CLI/input error |
-| `2` | `DANGER` | Critical/High traps detected — clone blocked, do not trust or open |
+| `2` | `DANGER` | Critical/High traps detected; clone blocked, do not trust or open |
 
 ---
 
 ## Security & Privacy Guarantees
 
-- **Zero external dependencies:** Built exclusively with the Go standard library (`go.mod` has no `require` dependencies). The npm wrapper ships with zero runtime dependencies, zero `postinstall` scripts, and Sigstore provenance.
-- **Zero execution:** Target files are read strictly as bounded static data (`MaxFileSize = 512 KiB`, `MaxFiles = 2000`, binary files skipped).
-- **ReDoS-immune:** Uses Go's Thompson-NFA `regexp` engine with linear-time guarantees.
-- **Symlink-safe local traversal:** Never follows directory or file symlinks during local scans.
-- **Terminal-safe output:** Strips/escapes ANSI escape codes, control characters, and BiDi overrides from all printed snippets.
-- **Zero telemetry:** Communicates only with `api.github.com` when scanning remote GitHub repositories.
+- **Zero external dependencies:** Go core uses only the standard library (`go.mod` has no `require` dependencies, enforced in CI).
+- **Clean npm supply chain:** Zero runtime dependencies, zero `postinstall` scripts, SHA-256 verified release archives, **Sigstore provenance**, and passwordless **OIDC Trusted Publishing**.
+- **Zero execution:** Target files are read strictly as bounded static data (`MaxFileSize = 512 KiB`, `MaxFiles = 2000`, archives capped at 32 MiB ZIP / 128 MiB tar).
+- **ReDoS-immune:** Uses Go's linear-time Thompson-NFA `regexp` engine.
+- **Symlink-safe & terminal-safe:** Never follows symlinks on local walks and strips/escapes ANSI and BiDi sequences in all printed snippets.
+- **Zero telemetry:** Talks only to `api.github.com` when you scan a remote GitHub repository.
+
+> **Limitations:** `gitwasp` performs static heuristic inspection on workspace, Git, and archive vectors. It is **not** a sandbox or deep `node_modules` auditor; if you genuinely do not trust a codebase, run it inside a VM or disposable container.
 
 ---
 
 ## Detection Rules
+
+| Family | IDs | Focus |
+| :--- | :--- | :--- |
+| **IDE Traps** | `IDE-001`..`IDE-003` | `.vscode/tasks.json` (`folderOpen`), `launch.json`, `settings.json` |
+| **AI Agents** | `AI-001`..`AI-004` | Claude hooks & env hijacks, MCP servers, prompt injection in instruction files |
+| **Packages & Env** | `PKG-001`..`PKG-003` | Lifecycle scripts, rogue `.npmrc`, `.envrc`, `setup.py` |
+| **Git Internals** | `GIT-001`..`GIT-004` | Hooks, `.gitmodules`, `.git/config`, `.git/info/attributes`, unexpected `.git/*` files |
+| **Archives** | `ARC-001`..`ARC-002` | Embedded `.git/` directories and Zip/Tar Slip path traversals |
+| **Obfuscation & C2** | `OBF-001`..`OBF-004` | Trojan Source Unicode, scroll-hiding, encrypted loaders, EtherHiding RPCs |
+
+<details>
+<summary><strong>Expand full rule reference (20 rules)</strong></summary>
 
 | Rule ID | Target | What It Detects |
 | :--- | :--- | :--- |
@@ -256,10 +317,14 @@ To upload alerts directly to GitHub **Security → Code scanning**:
 | `OBF-003` | `.sh`, `.ps1`, `.bat`, `.cmd`, `.js`, `.mjs`, `.cjs`, `*.config.ts/mts/cts` | Disguised asset execution, `eval(Buffer.from(...,'base64'))`, encrypted `createDecipheriv` + `eval` loaders, pipe-to-shell downloaders |
 | `OBF-004` | `.js`, `.mjs`, `.cjs`, `.ts`, `.mts`, `.cts` | EtherHiding blockchain smart-contract C2 (`eth_call` / public Polygon/BSC/ETH RPC endpoints + dynamic execution or multi-RPC fallback) |
 
+</details>
+
 ---
 
 ## Contributing & Security
 
-- Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md).
-- To report a security vulnerability privately, see [SECURITY.md](SECURITY.md).
-- Licensed under the [MIT License](LICENSE).
+Found a false positive, a new lure technique, or an improvement to the Go code? Contributions and first-time PRs are very welcome!
+
+- **Contribute:** See [CONTRIBUTING.md](CONTRIBUTING.md) or open an [Issue](https://github.com/Jehudavd/gitwasp/issues).
+- **Report a vulnerability privately:** See [SECURITY.md](SECURITY.md).
+- **License:** [MIT License](LICENSE).
