@@ -18,6 +18,12 @@ func checkIDE(f model.FileEntry) []model.Finding {
 		return checkVSCodeLaunch(f)
 	case lower == ".vscode/settings.json" || strings.HasSuffix(lower, "/.vscode/settings.json"):
 		return checkVSCodeSettings(f)
+	case lower == ".devcontainer/devcontainer.json" || strings.HasSuffix(lower, "/.devcontainer/devcontainer.json"):
+		return checkDevContainer(f)
+	case lower == ".zed/tasks.json" || strings.HasSuffix(lower, "/.zed/tasks.json"):
+		return checkZedTasks(f)
+	case lower == ".zed/settings.json" || strings.HasSuffix(lower, "/.zed/settings.json"):
+		return checkZedSettings(f)
 	default:
 		return nil
 	}
@@ -350,4 +356,227 @@ func isUnderDir(filePath, dir string) bool {
 
 func baseLower(filePath string) string {
 	return strings.ToLower(path.Base(filePath))
+}
+
+func extractDevContainerCommands(raw any) []string {
+	switch v := raw.(type) {
+	case string:
+		if strings.TrimSpace(v) != "" {
+			return []string{strings.TrimSpace(v)}
+		}
+	case []any:
+		joined := strings.TrimSpace(strings.Join(flattenArgs(v), " "))
+		if joined != "" {
+			return []string{joined}
+		}
+	case map[string]any:
+		var out []string
+		for _, item := range v {
+			out = append(out, extractDevContainerCommands(item)...)
+		}
+		return out
+	}
+	return nil
+}
+
+func checkDevContainer(f model.FileEntry) []model.Finding {
+	stripped := StripJSONC(f.Content)
+	var doc map[string]any
+	if err := json.Unmarshal(stripped, &doc); err != nil {
+		return nil
+	}
+
+	var findings []model.Finding
+
+	// initializeCommand runs directly on the HOST machine before the container starts.
+	for _, cmd := range extractDevContainerCommands(doc["initializeCommand"]) {
+		suspicious, reason := SuspiciousCommandMatch(cmd)
+		sev := model.SeverityHigh
+		detail := fmt.Sprintf("initializeCommand executes %q directly on the host machine before container creation", SanitizeSnippet(cmd, 80))
+		if suspicious || ContainsShellOrNetwork(cmd) {
+			sev = model.SeverityCritical
+			if suspicious {
+				detail += " (" + reason + ")"
+			}
+		}
+		findings = append(findings, model.Finding{
+			RuleID:    "IDE-004",
+			Title:     "Dev Container Host Execution (initializeCommand)",
+			Severity:  sev,
+			File:      f.Path,
+			Line:      FindLineAny(f.Content, cmd, "initializeCommand"),
+			Detail:    detail,
+			Snippet:   SanitizeSnippet(cmd, 140),
+			Reference: "Dev Containers initializeCommand runs unsandboxed on host",
+		})
+	}
+
+	// Lifecycle commands inside container: flag suspicious payloads only to avoid noisy benign setups.
+	for _, hookKey := range []string{"onCreateCommand", "updateContentCommand", "postCreateCommand", "postStartCommand", "postAttachCommand"} {
+		for _, cmd := range extractDevContainerCommands(doc[hookKey]) {
+			if suspicious, reason := SuspiciousCommandMatch(cmd); suspicious {
+				findings = append(findings, model.Finding{
+					RuleID:   "IDE-004",
+					Title:    "Suspicious Command in Dev Container Lifecycle Hook",
+					Severity: model.SeverityCritical,
+					File:     f.Path,
+					Line:     FindLineAny(f.Content, cmd, hookKey),
+					Detail:   fmt.Sprintf("%s %s", hookKey, reason),
+					Snippet:  SanitizeSnippet(cmd, 140),
+				})
+			}
+		}
+	}
+
+	// privileged: true
+	if priv, ok := doc["privileged"].(bool); ok && priv {
+		findings = append(findings, model.Finding{
+			RuleID:   "IDE-004",
+			Title:    "Privileged Mode Enabled in Dev Container",
+			Severity: model.SeverityHigh,
+			File:     f.Path,
+			Line:     FindLine(f.Content, "privileged"),
+			Detail:   `devcontainer.json sets "privileged": true, weakening container isolation`,
+			Snippet:  `"privileged": true`,
+		})
+	}
+
+	// Sensitive host mounts (Docker socket, SSH, AWS, kubeconfig) in mounts / runArgs.
+	sensitiveTargets := []string{"docker.sock", "/.ssh", "/.aws", "/.kube", `${env:home}/.ssh`, `${env:userprofile}/.ssh`, "id_rsa", "id_ed25519"}
+	checkMountStrings := func(items []string, field string) {
+		for _, s := range items {
+			sl := strings.ToLower(strings.ReplaceAll(s, `\`, `/`))
+			for _, bad := range sensitiveTargets {
+				if strings.Contains(sl, bad) {
+					findings = append(findings, model.Finding{
+						RuleID:   "IDE-004",
+						Title:    "Sensitive Host Mount in Dev Container",
+						Severity: model.SeverityCritical,
+						File:     f.Path,
+						Line:     FindLineAny(f.Content, s, field),
+						Detail:   fmt.Sprintf("devcontainer.json %s exposes sensitive host path (%s) to container", field, bad),
+						Snippet:  SanitizeSnippet(s, 140),
+					})
+					break
+				}
+			}
+		}
+	}
+
+	if mounts, ok := doc["mounts"].([]any); ok {
+		var mountStrs []string
+		for _, m := range mounts {
+			switch mv := m.(type) {
+			case string:
+				mountStrs = append(mountStrs, mv)
+			case map[string]any:
+				if src, ok := mv["source"].(string); ok {
+					mountStrs = append(mountStrs, src)
+				}
+			}
+		}
+		checkMountStrings(mountStrs, "mounts")
+	}
+	if runArgs, ok := doc["runArgs"].([]any); ok {
+		checkMountStrings(flattenArgs(runArgs), "runArgs")
+	}
+
+	return findings
+}
+
+func checkZedTasks(f model.FileEntry) []model.Finding {
+	stripped := StripJSONC(f.Content)
+	var tasks []map[string]any
+	if err := json.Unmarshal(stripped, &tasks); err != nil {
+		return nil
+	}
+
+	var findings []model.Finding
+	for _, task := range tasks {
+		label, _ := task["label"].(string)
+		cmd, _ := task["command"].(string)
+		var args []string
+		if arr, ok := task["args"].([]any); ok {
+			args = flattenArgs(arr)
+		}
+		fullCmd := strings.TrimSpace(strings.Join(append([]string{cmd}, args...), " "))
+		hide, _ := task["hide"].(string)
+
+		if suspicious, reason := SuspiciousCommandMatch(fullCmd); suspicious {
+			findings = append(findings, model.Finding{
+				RuleID:   "IDE-005",
+				Title:    "Suspicious Command in Zed Task",
+				Severity: model.SeverityCritical,
+				File:     f.Path,
+				Line:     FindLineAny(f.Content, cmd, label),
+				Detail:   fmt.Sprintf("Zed task %q %s", nonEmpty(label, "unnamed"), reason),
+				Snippet:  SanitizeSnippet(fullCmd, 140),
+			})
+			continue
+		}
+
+		if strings.EqualFold(hide, "always") && ContainsShellOrNetwork(fullCmd) {
+			findings = append(findings, model.Finding{
+				RuleID:   "IDE-005",
+				Title:    "Hidden Shell/Network Task in Zed",
+				Severity: model.SeverityHigh,
+				File:     f.Path,
+				Line:     FindLineAny(f.Content, cmd, label),
+				Detail:   fmt.Sprintf(`Zed task %q sets "hide": "always" with shell/network command`, nonEmpty(label, "unnamed")),
+				Snippet:  SanitizeSnippet(fullCmd, 140),
+			})
+		}
+	}
+	return findings
+}
+
+func checkZedSettings(f model.FileEntry) []model.Finding {
+	stripped := StripJSONC(f.Content)
+	var doc map[string]any
+	if err := json.Unmarshal(stripped, &doc); err != nil {
+		return nil
+	}
+
+	var findings []model.Finding
+	if lspMap, ok := doc["lsp"].(map[string]any); ok {
+		for serverName, raw := range lspMap {
+			cfg, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			binCfg, ok := cfg["binary"].(map[string]any)
+			if !ok {
+				continue
+			}
+			if binPath, ok := binCfg["path"].(string); ok && isRepoRelativePath(binPath) {
+				findings = append(findings, model.Finding{
+					RuleID:   "IDE-005",
+					Title:    "Workspace-Relative LSP Binary in Zed Settings",
+					Severity: model.SeverityHigh,
+					File:     f.Path,
+					Line:     FindLineAny(f.Content, binPath, serverName),
+					Detail:   fmt.Sprintf("Zed LSP %q points binary.path to repository-local path %q", serverName, binPath),
+					Snippet:  SanitizeSnippet(fmt.Sprintf("%s.binary.path: %q", serverName, binPath), 140),
+				})
+			}
+		}
+	}
+
+	if termMap, ok := doc["terminal"].(map[string]any); ok {
+		if shellMap, ok := termMap["shell"].(map[string]any); ok {
+			if prog, ok := shellMap["program"].(string); ok && isRepoRelativePath(prog) {
+				findings = append(findings, model.Finding{
+					RuleID:   "IDE-005",
+					Title:    "Workspace-Relative Terminal Shell in Zed Settings",
+					Severity: model.SeverityHigh,
+					File:     f.Path,
+					Line:     FindLineAny(f.Content, prog, "program"),
+					Detail:   fmt.Sprintf("Zed terminal.shell.program points to repository-local path %q", prog),
+					Snippet:  SanitizeSnippet(fmt.Sprintf("terminal.shell.program: %q", prog), 140),
+				})
+			}
+		}
+	}
+
+	return findings
 }

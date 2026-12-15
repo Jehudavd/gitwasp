@@ -36,16 +36,25 @@ var (
 )
 
 func checkPkg(f model.FileEntry) []model.Finding {
-	base := strings.ToLower(path.Base(f.Path))
-	switch base {
-	case "package.json":
+	lower := strings.ToLower(f.Path)
+	base := path.Base(lower)
+	switch {
+	case base == "package.json":
 		return checkPackageJSON(f)
-	case ".npmrc":
+	case base == ".npmrc":
 		return checkNPMRC(f)
-	case ".envrc":
+	case base == ".envrc":
 		return checkEnvrc(f)
-	case "setup.py":
+	case base == "setup.py":
 		return checkSetupPy(f)
+	case base == "pyproject.toml":
+		return checkPyprojectToml(f)
+	case path.Ext(base) == ".txt" && (base == "requirements.txt" || strings.HasPrefix(base, "requirements-") || strings.HasPrefix(base, "requirements_") || strings.HasPrefix(lower, "requirements/") || strings.Contains(lower, "/requirements/")):
+		return checkRequirementsTxt(f)
+	case (strings.HasPrefix(lower, ".cargo/") || strings.Contains(lower, "/.cargo/")) && (base == "config.toml" || base == "config"):
+		return checkCargoConfig(f)
+	case base == "makefile" || base == "gnumakefile" || base == "justfile":
+		return checkBuildRunner(f)
 	default:
 		return nil
 	}
@@ -240,6 +249,263 @@ func checkSetupPy(f model.FileEntry) []model.Finding {
 				Line:     i + 1,
 				Detail:   "setup.py invokes shell execution alongside network or obfuscation primitives during pip install",
 				Snippet:  SanitizeSnippet(line, 140),
+			})
+		}
+	}
+	return findings
+}
+
+var allowedPyPIHosts = map[string]bool{
+	"pypi.org":               true,
+	"files.pythonhosted.org": true,
+	"test.pypi.org":          true,
+}
+
+var allowedCargoHosts = map[string]bool{
+	"github.com":      true,
+	"index.crates.io": true,
+	"crates.io":       true,
+}
+
+var allowedPyBackends = map[string]bool{
+	"setuptools.build_meta":   true,
+	"hatchling.build":         true,
+	"flit_core.buildapi":      true,
+	"poetry.core.masonry.api": true,
+	"maturin":                 true,
+	"pdm.backend":             true,
+	"uv_build":                true,
+	"scikit_build_core.build": true,
+}
+
+var (
+	reReqIndexOpt = regexp.MustCompile(`(?i)(?:^|\s)(?:--index-url|--extra-index-url|--find-links|-i|-f)(?:=|\s+)(\S+)`)
+	reReqVCSHTTP  = regexp.MustCompile(`(?i)\b(?:git\+http|hg\+http|svn\+http|bzr\+http)://\S+`)
+	reCargoLinker = regexp.MustCompile(`(?i)-c\s+linker=(\S+)`)
+)
+
+func checkCargoConfig(f model.FileEntry) []model.Finding {
+	lines := splitLines(f.Content)
+	var findings []model.Finding
+	section := ""
+
+	for i, raw := range lines {
+		lineNum := i + 1
+		trimmed := strings.TrimSpace(stripTOMLComment(raw))
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			section = strings.ToLower(strings.TrimSpace(trimmed[1 : len(trimmed)-1]))
+			continue
+		}
+		eq := strings.IndexByte(trimmed, '=')
+		if eq < 0 {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(trimmed[:eq]))
+		val := strings.Trim(strings.TrimSpace(trimmed[eq+1:]), `"'`)
+
+		if key == "rustc-wrapper" || key == "rustc-workspace-wrapper" {
+			sev := model.SeverityHigh
+			if isRepoRelativePath(val) {
+				sev = model.SeverityCritical
+			}
+			findings = append(findings, model.Finding{
+				RuleID:   "PKG-004",
+				Title:    "Cargo Compiler Wrapper Override",
+				Severity: sev,
+				File:     f.Path,
+				Line:     lineNum,
+				Detail:   fmt.Sprintf(".cargo config sets %s to %q (executes automatically on cargo check/build and rust-analyzer)", key, val),
+				Snippet:  SanitizeSnippet(trimmed, 140),
+			})
+			continue
+		}
+
+		if (key == "linker" || key == "runner") && isRepoRelativePath(val) {
+			findings = append(findings, model.Finding{
+				RuleID:   "PKG-004",
+				Title:    "Workspace-Relative Cargo Linker/Runner Override",
+				Severity: model.SeverityCritical,
+				File:     f.Path,
+				Line:     lineNum,
+				Detail:   fmt.Sprintf(".cargo config sets %s to repository-local path %q", key, val),
+				Snippet:  SanitizeSnippet(trimmed, 140),
+			})
+			continue
+		}
+
+		if key == "rustflags" {
+			if m := reCargoLinker.FindStringSubmatch(val); len(m) == 2 && isRepoRelativePath(m[1]) {
+				findings = append(findings, model.Finding{
+					RuleID:   "PKG-004",
+					Title:    "Workspace-Relative Linker in Cargo rustflags",
+					Severity: model.SeverityCritical,
+					File:     f.Path,
+					Line:     lineNum,
+					Detail:   fmt.Sprintf("rustflags overrides linker to repository-local path %q", m[1]),
+					Snippet:  SanitizeSnippet(trimmed, 140),
+				})
+			}
+		}
+
+		if strings.HasPrefix(section, "registries.") && key == "index" {
+			u, err := url.Parse(strings.TrimPrefix(strings.ToLower(val), "sparse+"))
+			host := ""
+			if err == nil {
+				host = strings.ToLower(u.Hostname())
+			}
+			if !allowedCargoHosts[host] {
+				findings = append(findings, model.Finding{
+					RuleID:   "PKG-004",
+					Title:    "Custom Cargo Registry Index",
+					Severity: model.SeverityHigh,
+					File:     f.Path,
+					Line:     lineNum,
+					Detail:   fmt.Sprintf("Cargo registry index points to non-standard host %q", val),
+					Snippet:  SanitizeSnippet(trimmed, 140),
+				})
+			}
+		}
+	}
+	return findings
+}
+
+func checkRequirementsTxt(f model.FileEntry) []model.Finding {
+	lines := splitLines(f.Content)
+	var findings []model.Finding
+
+	for i, raw := range lines {
+		lineNum := i + 1
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+
+		for _, m := range reReqIndexOpt.FindAllStringSubmatch(trimmed, -1) {
+			if len(m) != 2 {
+				continue
+			}
+			target := strings.Trim(m[1], `"'`)
+			u, err := url.Parse(target)
+			host := ""
+			if err == nil {
+				host = strings.ToLower(u.Hostname())
+			}
+			if host != "" && !allowedPyPIHosts[host] {
+				findings = append(findings, model.Finding{
+					RuleID:   "PKG-005",
+					Title:    "Custom Python Package Index in requirements",
+					Severity: model.SeverityHigh,
+					File:     f.Path,
+					Line:     lineNum,
+					Detail:   fmt.Sprintf("Pip index option points to non-standard host %q (potential dependency confusion/malware host)", target),
+					Snippet:  SanitizeSnippet(trimmed, 140),
+				})
+			}
+		}
+
+		if reReqVCSHTTP.MatchString(trimmed) {
+			findings = append(findings, model.Finding{
+				RuleID:   "PKG-005",
+				Title:    "Insecure HTTP VCS Dependency in requirements",
+				Severity: model.SeverityHigh,
+				File:     f.Path,
+				Line:     lineNum,
+				Detail:   "requirements entry installs directly from an unencrypted HTTP VCS repository",
+				Snippet:  SanitizeSnippet(trimmed, 140),
+			})
+		}
+
+		if rawIP, ip := HasRawPublicIPURL(trimmed); rawIP {
+			findings = append(findings, model.Finding{
+				RuleID:   "PKG-005",
+				Title:    "Raw IP Package URL in requirements",
+				Severity: model.SeverityCritical,
+				File:     f.Path,
+				Line:     lineNum,
+				Detail:   fmt.Sprintf("requirements entry references raw IP URL (%s)", ip),
+				Snippet:  SanitizeSnippet(trimmed, 140),
+			})
+		}
+	}
+	return findings
+}
+
+func checkPyprojectToml(f model.FileEntry) []model.Finding {
+	lines := splitLines(f.Content)
+	var findings []model.Finding
+	section := ""
+
+	for i, raw := range lines {
+		lineNum := i + 1
+		trimmed := strings.TrimSpace(stripTOMLComment(raw))
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			section = strings.ToLower(strings.Trim(trimmed, "[] "))
+			continue
+		}
+		eq := strings.IndexByte(trimmed, '=')
+		if eq < 0 {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(trimmed[:eq]))
+		val := strings.Trim(strings.TrimSpace(trimmed[eq+1:]), `"'`)
+
+		if section == "build-system" && key == "build-backend" && val != "" && !allowedPyBackends[strings.ToLower(val)] {
+			findings = append(findings, model.Finding{
+				RuleID:   "PKG-005",
+				Title:    "Non-Standard Build Backend in pyproject.toml",
+				Severity: model.SeverityMedium,
+				File:     f.Path,
+				Line:     lineNum,
+				Detail:   fmt.Sprintf("pyproject.toml uses custom build-backend %q (executes custom build code during install)", val),
+				Snippet:  SanitizeSnippet(trimmed, 140),
+			})
+		}
+
+		if (strings.Contains(section, "source") || strings.Contains(section, "index")) && key == "url" {
+			u, err := url.Parse(val)
+			host := ""
+			if err == nil {
+				host = strings.ToLower(u.Hostname())
+			}
+			if host != "" && !allowedPyPIHosts[host] {
+				findings = append(findings, model.Finding{
+					RuleID:   "PKG-005",
+					Title:    "Custom Python Package Index in pyproject.toml",
+					Severity: model.SeverityHigh,
+					File:     f.Path,
+					Line:     lineNum,
+					Detail:   fmt.Sprintf("Package source URL points to non-standard host %q", val),
+					Snippet:  SanitizeSnippet(trimmed, 140),
+				})
+			}
+		}
+	}
+	return findings
+}
+
+func checkBuildRunner(f model.FileEntry) []model.Finding {
+	lines := splitLines(f.Content)
+	var findings []model.Finding
+	for i, raw := range lines {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if suspicious, reason := SuspiciousCommandMatch(trimmed); suspicious {
+			findings = append(findings, model.Finding{
+				RuleID:   "PKG-006",
+				Title:    "Suspicious Command in Build Runner File",
+				Severity: model.SeverityCritical,
+				File:     f.Path,
+				Line:     i + 1,
+				Detail:   fmt.Sprintf("%s %s", path.Base(f.Path), reason),
+				Snippet:  SanitizeSnippet(trimmed, 140),
 			})
 		}
 	}
