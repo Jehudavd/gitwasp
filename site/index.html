@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>gitwasp — Pre-Clone, Pre-Extract &amp; Pre-Open Security Inspector</title>
+  <meta name="description" content="gitwasp is a zero-dependency Go CLI and zero-postinstall npm tool that statically inspects untrusted Git repos, .zip/.tar.gz archives, AI coding-agent configs, and GitHub Actions workflows before you clone, extract, or open them." />
+  <meta name="keywords" content="gitwasp, git security, static analysis, devsecops, supply chain security, vscode tasks.json, claude code hooks, sarif, zero-postinstall npm, go cli" />
+  <link rel="canonical" href="https://jehudavd.github.io/gitwasp/" />
+  <link rel="icon" type="image/svg+xml" href="./logo-light.svg" />
+
+  <!-- Open Graph / Social -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="gitwasp" />
+  <meta property="og:title" content="gitwasp — Check untrusted repos before you open them." />
+  <meta property="og:description" content="Zero-dependency Go CLI &amp; zero-postinstall npm tool to inspect untrusted Git repos and archives before cloning, extracting, or opening." />
+  <meta property="og:url" content="https://jehudavd.github.io/gitwasp/" />
+  <meta property="og:image" content="https://jehudavd.github.io/gitwasp/social-preview.png" />
+  <meta property="og:image:width" content="1280" />
+  <meta property="og:image:height" content="640" />
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="gitwasp — Check untrusted repos before you open them." />
+  <meta name="twitter:description" content="Static security inspector for untrusted Git repos, .zip/.tar.gz archives, IDE traps, AI coding-agent hooks, and GitHub Actions workflows." />
+  <meta name="twitter:image" content="https://jehudavd.github.io/gitwasp/social-preview.png" />
+
+  <!-- Structured Data for Google -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "gitwasp",
+    "alternateName": "gitwasp CLI",
+    "applicationCategory": "DeveloperApplication",
+    "applicationSubCategory": "SecurityTool",
+    "operatingSystem": "Windows, macOS, Linux",
+    "softwareVersion": "0.5.0",
+    "license": "https://opensource.org/licenses/MIT",
+    "url": "https://jehudavd.github.io/gitwasp/",
+    "downloadUrl": "https://www.npmjs.com/package/gitwasp",
+    "codeRepository": "https://github.com/Jehudavd/gitwasp",
+    "description": "Pre-clone, pre-extract, and pre-open static security inspector for untrusted Git repos and archives (zero-dependency Go CLI and zero-postinstall npm package).",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  }
+  </script>
+
+  <style>
+    :root {
+      --paper: #f6f5f0;
+      --surface: #efede6;
+      --ink: #121212;
+      --muted: #57564f;
+      --line: #dfdcd1;
+      --amber: #c27803;
+      --amber-bright: #d97706;
+      --term-bg: #111214;
+      --term-bar: #191a1e;
+      --term-line: #27292e;
+      --term-ink: #e4e4e7;
+      --term-dim: #8a8d94;
+      --crit: #f87171;
+      --high: #fbbf24;
+      --safe: #3fb950;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      background: var(--paper);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; }
+
+    .container {
+      max-width: 1020px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Header */
+    header {
+      padding: 24px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .nav-links a { text-decoration: none; }
+    .nav-links a:hover { color: var(--ink); }
+
+    /* Hero */
+    .hero {
+      padding: 72px 0 48px;
+    }
+    .hero-kicker {
+      display: inline-block;
+      font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+      font-size: 12.5px;
+      color: var(--amber);
+      font-weight: 600;
+      margin-bottom: 18px;
+      letter-spacing: 0.02em;
+    }
+    h1 {
+      font-size: clamp(38px, 6vw, 62px);
+      font-weight: 700;
+      letter-spacing: -0.04em;
+      line-height: 1.06;
+      max-width: 780px;
+      margin-bottom: 22px;
+    }
+    h1 .accent { color: var(--amber); }
+    .lead {
+      font-size: clamp(17px, 2.2vw, 20px);
+      color: var(--muted);
+      max-width: 680px;
+      margin-bottom: 32px;
+    }
+
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      margin-bottom: 18px;
+    }
+    .cmd-box {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      background: var(--term-bg);
+      color: #fafafa;
+      padding: 13px 16px 13px 18px;
+      border-radius: 10px;
+      font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+      font-size: 15px;
+      max-width: 100%;
+    }
+    .cmd-box .p { color: var(--safe); font-weight: 700; }
+    .copy-btn {
+      background: #23252b;
+      color: #e4e4e7;
+      border: 1px solid #353842;
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 12px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .copy-btn:hover { background: #2f323b; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      padding: 13px 18px;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: #fff;
+      text-decoration: none;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .btn:hover { border-color: #b8b3a4; }
+    .cmd-note {
+      font-size: 13.5px;
+      color: var(--muted);
+      margin-bottom: 40px;
+    }
+    .cmd-note code {
+      font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+      font-size: 12.5px;
+      background: var(--surface);
+      padding: 2px 6px;
+      border-radius: 5px;
+    }
+
+    /* Terminal Showcase */
+    .term-win {
+      background: var(--term-bg);
+      border: 1px solid #2a2c32;
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: 0 20px 50px rgba(18, 18, 18, 0.14);
+    }
+    .term-bar {
+      height: 36px;
+      background: var(--term-bar);
+      border-bottom: 1px solid var(--term-line);
+      display: flex;
+      align-items: center;
+      padding: 0 16px;
+      position: relative;
+    }
+    .dots { display: flex; gap: 7px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; }
+    .d1 { background: #ff5f56; }
+    .d2 { background: #ffbd2e; }
+    .d3 { background: #27c93f; }
+    .term-title {
+      position: absolute;
+      left: 50%;
+      transform: translateX(-50%);
+      font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+      font-size: 12px;
+      color: var(--term-dim);
+    }
+    .term-body {
+      padding: 22px 24px;
+      font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+      font-size: 13px;
+      line-height: 1.65;
+      color: var(--term-ink);
+      overflow-x: auto;
+      white-space: pre;
+    }
+    .t-p { color: var(--safe); font-weight: 700; }
+    .t-b { color: #fafafa; font-weight: 700; }
+    .t-d { color: var(--term-dim); }
+    .t-c { color: var(--crit); font-weight: 700; }
+    .t-h { color: var(--high); font-weight: 700; }
+
+    /* Sections */
+    section {
+      padding: 56px 0;
+      border-top: 1px solid var(--line);
+    }
+    h2 {
+      font-size: 28px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      margin-bottom: 10px;
+    }
+    .sec-sub {
+      color: var(--muted);
+      margin-bottom: 28px;
+      max-width: 640px;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 16px;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: #ffffff;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 20px;
+    }
+    .card h3 {
+      font-size: 16px;
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+    .card p {
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .card code {
+      display: block;
+      margin-top: 10px;
+      font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+      font-size: 12.5px;
+      background: var(--paper);
+      padding: 8px 10px;
+      border-radius: 7px;
+      overflow-x: auto;
+      color: var(--ink);
+    }
+    .rule-tag {
+      display: inline-block;
+      font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--amber);
+      margin-bottom: 6px;
+    }
+
+    .trust-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 24px;
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--ink);
+      margin-top: 18px;
+    }
+    .trust-row span::before {
+      content: "· ";
+      color: var(--amber);
+      font-weight: 700;
+    }
+    .trust-row span:first-child::before { content: ""; }
+
+    .note {
+      margin-top: 22px;
+      padding: 16px 18px;
+      background: var(--surface);
+      border-radius: 10px;
+      font-size: 14px;
+      color: var(--muted);
+    }
+
+    footer {
+      padding: 36px 0 56px;
+      border-top: 1px solid var(--line);
+      font-size: 13.5px;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    footer a { text-decoration: none; margin-right: 16px; }
+    footer a:hover { color: var(--ink); text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a class="brand" href="./">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="32" height="32" fill="none" aria-hidden="true">
+          <path d="M27.5 24.5 C15.2 17.2, 6.8 23.4, 8.9 31.6 C10.6 38.4, 21.4 34.6, 28 28.4 Z" stroke="#121212" stroke-width="3" stroke-linejoin="round" fill="#f6f5f0"/>
+          <path d="M26.8 26.5 C21 25.2, 16.8 26.6, 14.3 28.5" stroke="#121212" stroke-width="2.2" stroke-linecap="round"/>
+          <circle cx="14.2" cy="28.6" r="2.2" fill="#121212"/>
+          <path d="M36.5 24.5 C48.8 17.2, 57.2 23.4, 55.1 31.6 C53.4 38.4, 42.6 34.6, 36 28.4 Z" stroke="#121212" stroke-width="3" stroke-linejoin="round" fill="#f6f5f0"/>
+          <path d="M37.2 26.5 C43 25.2, 47.2 26.6, 49.7 28.5" stroke="#121212" stroke-width="2.2" stroke-linecap="round"/>
+          <circle cx="49.8" cy="28.6" r="2.2" fill="#121212"/>
+          <path d="M29.2 11 Q25.6 6.8 22.4 7.7" stroke="#121212" stroke-width="2.5" stroke-linecap="round"/>
+          <path d="M34.8 11 Q38.4 6.8 41.6 7.7" stroke="#121212" stroke-width="2.5" stroke-linecap="round"/>
+          <line x1="32" y1="15.5" x2="32" y2="25" stroke="#121212" stroke-width="3.4"/>
+          <circle cx="32" cy="14.4" r="4.8" fill="#f6f5f0" stroke="#121212" stroke-width="3.1"/>
+          <circle cx="32" cy="26" r="5.4" fill="#121212"/>
+          <path d="M26 34.4 C25.6 36.8, 25.8 39, 26.2 40.8 H37.8 C38.2 39, 38.4 36.8, 38 34.4 Z" fill="#d97706"/>
+          <path d="M26.7 43.4 C27.1 45.4, 27.6 47.2, 28.3 48.6 H35.7 C36.4 47.2, 36.9 45.4, 37.3 43.4 Z" fill="#d97706"/>
+          <path d="M29.2 51.2 H34.8 L32 58.2 Z" fill="#d97706"/>
+        </svg>
+        <span>gitwasp</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#modes">Modes</a>
+        <a href="#rules">28 Rules</a>
+        <a href="#install">Install</a>
+        <a href="https://www.npmjs.com/package/gitwasp">npm</a>
+        <a href="https://pkg.go.dev/github.com/Jehudavd/gitwasp">pkg.go.dev</a>
+        <a href="https://github.com/Jehudavd/gitwasp">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="container hero">
+      <div class="hero-kicker">v0.5.0 · 28 static rules · zero external Go dependencies</div>
+      <h1>Check untrusted repos <span class="accent">before</span> you open them.</h1>
+      <p class="lead">
+        gitwasp statically inspects GitHub repositories, <code>.zip</code> / <code>.tar.gz</code> archives, and local project folders in memory without extracting files or executing a single line of code. Built for developers, beginners, and vibe coders who want to stay safe before clicking "Trust Workspace".
+      </p>
+
+      <div class="cta-row">
+        <div class="cmd-box">
+          <span><span class="p">$</span> <span id="hero-cmd">npx gitwasp scan cli/cli</span></span>
+          <button class="copy-btn" type="button" onclick="copyCmd('hero-cmd', this)">Copy</button>
+        </div>
+        <a class="btn" href="https://github.com/Jehudavd/gitwasp">View on GitHub</a>
+        <a class="btn" href="https://github.com/Jehudavd/gitwasp/releases/tag/v0.5.0">Release v0.5.0</a>
+      </div>
+      <div class="cmd-note">
+        Swap <code>cli/cli</code> with any full GitHub URL, or scan a downloaded archive directly with <code>npx gitwasp scan ./your-file.zip</code>.
+      </div>
+
+      <div class="term-win">
+        <div class="term-bar">
+          <div class="dots"><div class="dot d1"></div><div class="dot d2"></div><div class="dot d3"></div></div>
+          <div class="term-title">gitwasp scan --summary ./testdata/malicious-repo</div>
+        </div>
+        <div class="term-body"><span class="t-p">$</span> <span class="t-b">gitwasp scan --summary ./testdata/malicious-repo</span>
+
+<span class="t-b">gitwasp</span> <span class="t-d">·</span> ./testdata/malicious-repo <span class="t-d">(9 scanned, 0 skipped)</span>
+<span class="t-c">[CRITICAL]</span>  <span class="t-b">AI-002</span>  .claude/settings.json:4     Dangerous Environment Override in Claude Settings
+<span class="t-c">[CRITICAL]</span>  <span class="t-b">AI-001</span>  .claude/settings.json:7     AI Agent Hook Execution in Claude Settings
+<span class="t-c">[CRITICAL]</span>  <span class="t-b">GIT-001</span> .githooks/post-checkout:45  Malicious Payload in Git Hook
+<span class="t-c">[CRITICAL]</span>  <span class="t-b">IDE-001</span> .vscode/tasks.json:2        VS Code Auto-Execution Task (folderOpen)
+<span class="t-c">[CRITICAL]</span>  <span class="t-b">OBF-001</span> AGENTS.md:5                 Hidden Unicode / Trojan Source Characters
+<span class="t-h">[HIGH]</span>      <span class="t-b">PKG-002</span> .npmrc:1                    Custom Package Registry Override in .npmrc
+<span class="t-h">[HIGH]</span>      <span class="t-b">AI-004</span>  AGENTS.md:4                 Potential Prompt Injection in AI Instruction File
+<span class="t-d">            ... +3 more Critical and +3 more High findings in full output</span>
+<span class="t-d">------------------------------------------------------------------------------------</span>
+<span class="t-c">VERDICT: DANGER (8 Critical, 5 High, 0 Medium, 0 Low)</span>                        <span class="t-d">exit 2</span></div>
+      </div>
+
+      <div class="trust-row">
+        <span>Go stdlib only</span>
+        <span>Zero postinstall npm</span>
+        <span>Sigstore provenance</span>
+        <span>OIDC Trusted Publishing</span>
+        <span>Zero telemetry</span>
+        <span>MIT License</span>
+      </div>
+    </div>
+
+    <section id="modes">
+      <div class="container">
+        <h2>Four ways to stay safe</h2>
+        <p class="sec-sub">Clear exit codes everywhere: <strong>0 SAFE</strong>, <strong>1 WARN</strong>, and <strong>2 DANGER</strong>.</p>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Pre-clone remote scan</h3>
+            <p>Reads prioritized config and script files straight from the GitHub REST API into memory. Zero bytes touch disk.</p>
+            <code>npx gitwasp scan cli/cli</code>
+          </div>
+          <div class="card">
+            <h3>Safe clone wrapper</h3>
+            <p>Scans before cloning, checks local Git version against clone CVEs, blocks on DANGER, prompts on WARN, and disables recurse-submodules.</p>
+            <code>gitwasp clone owner/repo</code>
+          </div>
+          <div class="card">
+            <h3>Zero-extraction archive scan</h3>
+            <p>Inspects <code>.zip</code>, <code>.tar.gz</code>, <code>.tgz</code>, and <code>.tar</code> in memory with bounded stream caps. Catches embedded <code>.git/</code> dirs and Zip/Tar Slip.</p>
+            <code>npx gitwasp scan ./coding-test.zip</code>
+          </div>
+          <div class="card">
+            <h3>Local pre-open &amp; CI SARIF</h3>
+            <p>Skips symlinks and binaries, prints compact <code>--summary</code> reports, JSON, or OASIS SARIF 2.1.0 for GitHub Code Scanning.</p>
+            <code>gitwasp scan --sarif . &gt; gitwasp.sarif</code>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="rules">
+      <div class="container">
+        <h2>28 static detection rules</h2>
+        <p class="sec-sub">Focused on workspace, Git, archive, AI coding-agent, and CI vectors that trigger before you ever run the app.</p>
+        <div class="grid-3">
+          <div class="card">
+            <div class="rule-tag">IDE-001 .. IDE-005</div>
+            <h3>IDE &amp; Dev Containers</h3>
+            <p>VS Code <code>folderOpen</code> tasks, hidden terminals, env injections, Dev Container host <code>initializeCommand</code> &amp; mounts, and Zed tasks/LSP overrides.</p>
+          </div>
+          <div class="card">
+            <div class="rule-tag">AI-001 .. AI-004</div>
+            <h3>AI Coding Agents</h3>
+            <p>Claude Code, Gemini CLI, Codex, Cursor, and Windsurf hooks, base URL hijacks, unsafe approval policies, MCP servers, and prompt injection cues.</p>
+          </div>
+          <div class="card">
+            <div class="rule-tag">PKG-001 .. PKG-006</div>
+            <h3>Packages &amp; Build Runners</h3>
+            <p>npm lifecycle scripts, rogue <code>.npmrc</code>, Cargo <code>rustc-wrapper</code>, Python <code>requirements*.txt</code> / <code>pyproject.toml</code> / <code>setup.py</code>, <code>.envrc</code>, and <code>Makefile</code>/<code>justfile</code>.</p>
+          </div>
+          <div class="card">
+            <div class="rule-tag">CI-001 .. CI-003</div>
+            <h3>GitHub Actions</h3>
+            <p><code>pull_request_target</code> pwn-request checkouts, untrusted <code>github.event.*</code> script injection in <code>run:</code> blocks, and <code>permissions: write-all</code>.</p>
+          </div>
+          <div class="card">
+            <div class="rule-tag">GIT-001 .. GIT-004</div>
+            <h3>Git Internals</h3>
+            <p>Git hooks, dangerous <code>.gitmodules</code> URLs, <code>.git/config</code> filters/diff/aliases/credentials, <code>.git/info/attributes</code>, and unexpected scripts in <code>.git/</code>.</p>
+          </div>
+          <div class="card">
+            <div class="rule-tag">ARC-001..002 · OBF-001..004</div>
+            <h3>Archives &amp; Obfuscation</h3>
+            <p>Embedded <code>.git/</code> dirs in archives, Zip/Tar Slip, Trojan Source BiDi runes, scroll-hiding whitespace, encrypted <code>eval</code> loaders, and EtherHiding RPCs.</p>
+          </div>
+        </div>
+        <div class="note">
+          <strong>Honest limits:</strong> gitwasp performs static heuristic inspection on workspace, config, workflow, and archive layers. It is not a sandbox or deep <code>node_modules</code> auditor. Unauthenticated GitHub API scans inspect up to 40 prioritized files (set <code>GITHUB_TOKEN</code> for higher limits).
+        </div>
+      </div>
+    </section>
+
+    <section id="install">
+      <div class="container">
+        <h2>Install anywhere</h2>
+        <p class="sec-sub">Pick the package manager you already use on macOS, Linux, or Windows.</p>
+        <div class="grid-2">
+          <div class="card">
+            <h3>npm / npx</h3>
+            <p>Zero runtime dependencies, zero <code>postinstall</code> scripts, Sigstore provenance, and passwordless OIDC releases.</p>
+            <code>npm install -g gitwasp</code>
+          </div>
+          <div class="card">
+            <h3>Homebrew (macOS &amp; Linux)</h3>
+            <p>Auto-updated via GoReleaser on every tagged release.</p>
+            <code>brew install --cask Jehudavd/tap/gitwasp</code>
+          </div>
+          <div class="card">
+            <h3>Scoop (Windows)</h3>
+            <p>Official bucket maintained automatically alongside releases.</p>
+            <code>scoop bucket add jehudavd https://github.com/Jehudavd/scoop-bucket &amp;&amp; scoop install jehudavd/gitwasp</code>
+          </div>
+          <div class="card">
+            <h3>Go</h3>
+            <p>Build directly from source with zero third-party Go modules.</p>
+            <code>go install github.com/Jehudavd/gitwasp/cmd/gitwasp@latest</code>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="container">
+    <div>
+      <a href="https://github.com/Jehudavd/gitwasp">GitHub</a>
+      <a href="https://www.npmjs.com/package/gitwasp">npm</a>
+      <a href="https://pkg.go.dev/github.com/Jehudavd/gitwasp">pkg.go.dev</a>
+      <a href="https://github.com/Jehudavd/gitwasp/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="https://github.com/Jehudavd/gitwasp/blob/main/SECURITY.md">Security</a>
+    </div>
+    <div>gitwasp · MIT License · Zero telemetry</div>
+  </footer>
+
+  <script>
+    function copyCmd(id, btn) {
+      var text = document.getElementById(id).textContent;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () {
+          btn.textContent = "Copied";
+          setTimeout(function () { btn.textContent = "Copy"; }, 1400);
+        });
+      }
+    }
+  </script>
+</body>
+</html>
