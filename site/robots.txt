@@ -1,4 +1,0 @@
-User-agent: *
-Allow: /
-
-Sitemap: https://jehudavd.github.io/gitwasp/sitemap.xml
