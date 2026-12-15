@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | :--- | :--- |
-| `0.4.x` | Yes |
-| `0.3.x` | Security fixes only |
+| `0.5.x` | Yes |
+| `0.4.x` | Security fixes only |
 
 ## Reporting a Vulnerability
 

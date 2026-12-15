@@ -102,6 +102,24 @@ func isBuildConfigTS(base string) bool {
 		strings.HasSuffix(base, ".config.cts")
 }
 
+func isWorkflowYAML(lower string) bool {
+	if !strings.HasPrefix(lower, ".github/workflows/") && !strings.Contains(lower, "/.github/workflows/") {
+		return false
+	}
+	ext := path.Ext(lower)
+	return ext == ".yml" || ext == ".yaml"
+}
+
+func isRequirementsFile(lower, base string) bool {
+	if path.Ext(base) != ".txt" {
+		return false
+	}
+	if base == "requirements.txt" || strings.HasPrefix(base, "requirements-") || strings.HasPrefix(base, "requirements_") {
+		return true
+	}
+	return strings.HasPrefix(lower, "requirements/") || strings.Contains(lower, "/requirements/")
+}
+
 func isSkippedGitSubdir(relLower string) bool {
 	segs := strings.Split(relLower, "/")
 	for i := 0; i < len(segs)-1; i++ {
@@ -149,8 +167,25 @@ func RemotePriority(relPath string) int {
 	if (dir == ".vscode" || strings.HasSuffix(dir, "/.vscode")) && vscodeTargets[base] {
 		return 1
 	}
+	if (dir == ".devcontainer" || strings.HasSuffix(dir, "/.devcontainer")) && base == "devcontainer.json" {
+		return 1
+	}
+	if (dir == ".zed" || strings.HasSuffix(dir, "/.zed")) && (base == "tasks.json" || base == "settings.json") {
+		return 1
+	}
 	if (dir == ".claude" || strings.HasSuffix(dir, "/.claude")) &&
 		(base == "settings.json" || base == "settings.local.json") {
+		return 1
+	}
+	if strings.HasPrefix(lower, ".claude/commands/") || strings.Contains(lower, "/.claude/commands/") {
+		if ext == ".md" {
+			return 1
+		}
+	}
+	if (dir == ".gemini" || strings.HasSuffix(dir, "/.gemini")) && base == "settings.json" {
+		return 1
+	}
+	if (dir == ".codex" || strings.HasSuffix(dir, "/.codex")) && base == "config.toml" {
 		return 1
 	}
 	if base == ".mcp.json" {
@@ -159,7 +194,10 @@ func RemotePriority(relPath string) int {
 	if (dir == ".cursor" || strings.HasSuffix(dir, "/.cursor")) && base == "mcp.json" {
 		return 1
 	}
-	if base == "agents.md" || base == "claude.md" || base == ".cursorrules" {
+	if (dir == ".windsurf" || strings.HasSuffix(dir, "/.windsurf")) && base == "mcp.json" {
+		return 1
+	}
+	if base == "agents.md" || base == "claude.md" || base == "gemini.md" || base == ".cursorrules" {
 		return 1
 	}
 	if lower == ".github/copilot-instructions.md" || strings.HasSuffix(lower, "/.github/copilot-instructions.md") {
@@ -168,7 +206,16 @@ func RemotePriority(relPath string) int {
 	if strings.HasPrefix(lower, ".cursor/rules/") || strings.Contains(lower, "/.cursor/rules/") {
 		return 1
 	}
-	if base == "package.json" || base == ".npmrc" || base == ".envrc" || base == "setup.py" {
+	if isWorkflowYAML(lower) {
+		return 1
+	}
+	if base == "package.json" || base == ".npmrc" || base == ".envrc" || base == "setup.py" || base == "pyproject.toml" {
+		return 1
+	}
+	if isRequirementsFile(lower, base) {
+		return 1
+	}
+	if (dir == ".cargo" || strings.HasSuffix(dir, "/.cargo")) && (base == "config.toml" || base == "config") {
 		return 1
 	}
 	if base == ".gitmodules" || base == ".gitattributes" {
@@ -184,7 +231,10 @@ func RemotePriority(relPath string) int {
 		return 1
 	}
 
-	// Priority 2: Shell and batch scripts.
+	// Priority 2: Shell, batch, and build runner scripts.
+	if base == "makefile" || base == "gnumakefile" || base == "justfile" {
+		return 2
+	}
 	switch ext {
 	case ".sh", ".ps1", ".bat", ".cmd":
 		return 2
@@ -223,14 +273,30 @@ func IsTargetFile(relPath string) bool {
 	base := path.Base(lower)
 	dir := path.Dir(lower)
 
-	// VS Code configuration files
+	// VS Code, Dev Container, and Zed configuration files
 	if (dir == ".vscode" || strings.HasSuffix(dir, "/.vscode")) && vscodeTargets[base] {
 		return true
 	}
+	if (dir == ".devcontainer" || strings.HasSuffix(dir, "/.devcontainer")) && base == "devcontainer.json" {
+		return true
+	}
+	if (dir == ".zed" || strings.HasSuffix(dir, "/.zed")) && (base == "tasks.json" || base == "settings.json") {
+		return true
+	}
 
-	// Claude & MCP configuration files
+	// AI agent & MCP configuration files
 	if (dir == ".claude" || strings.HasSuffix(dir, "/.claude")) &&
 		(base == "settings.json" || base == "settings.local.json") {
+		return true
+	}
+	if (strings.HasPrefix(lower, ".claude/commands/") || strings.Contains(lower, "/.claude/commands/")) &&
+		path.Ext(lower) == ".md" {
+		return true
+	}
+	if (dir == ".gemini" || strings.HasSuffix(dir, "/.gemini")) && base == "settings.json" {
+		return true
+	}
+	if (dir == ".codex" || strings.HasSuffix(dir, "/.codex")) && base == "config.toml" {
 		return true
 	}
 	if base == ".mcp.json" {
@@ -239,9 +305,12 @@ func IsTargetFile(relPath string) bool {
 	if (dir == ".cursor" || strings.HasSuffix(dir, "/.cursor")) && base == "mcp.json" {
 		return true
 	}
+	if (dir == ".windsurf" || strings.HasSuffix(dir, "/.windsurf")) && base == "mcp.json" {
+		return true
+	}
 
 	// AI instruction / harness prompt files
-	if base == "agents.md" || base == "claude.md" || base == ".cursorrules" {
+	if base == "agents.md" || base == "claude.md" || base == "gemini.md" || base == ".cursorrules" {
 		return true
 	}
 	if lower == ".github/copilot-instructions.md" || strings.HasSuffix(lower, "/.github/copilot-instructions.md") {
@@ -251,8 +320,22 @@ func IsTargetFile(relPath string) bool {
 		return true
 	}
 
-	// Package manager / environment setup files
-	if base == "package.json" || base == ".npmrc" || base == ".envrc" || base == "setup.py" {
+	// GitHub Actions workflows
+	if isWorkflowYAML(lower) {
+		return true
+	}
+
+	// Package manager / build / environment setup files
+	if base == "package.json" || base == ".npmrc" || base == ".envrc" || base == "setup.py" || base == "pyproject.toml" {
+		return true
+	}
+	if isRequirementsFile(lower, base) {
+		return true
+	}
+	if (dir == ".cargo" || strings.HasSuffix(dir, "/.cargo")) && (base == "config.toml" || base == "config") {
+		return true
+	}
+	if base == "makefile" || base == "gnumakefile" || base == "justfile" {
 		return true
 	}
 

@@ -232,6 +232,35 @@ func TestFormatVersion(t *testing.T) {
 	if got := formatVersionFrom("v0.3.0", "abc1234", "2026-12-02", &debug.BuildInfo{Main: debug.Module{Version: "v0.2.0"}}); got != "gitwasp v0.3.0 (commit: abc1234, built: 2026-12-02)" {
 		t.Fatalf("ldflags formatVersionFrom() = %q", got)
 	}
+	if got := formatVersionFrom("0.5.0", "def5678", "2026-12-15", nil); got != "gitwasp v0.5.0 (commit: def5678, built: 2026-12-15)" {
+		t.Fatalf("numeric ldflags formatVersionFrom() = %q, want v-prefixed", got)
+	}
+}
+
+func TestRunSummaryFlagAndUsageExamples(t *testing.T) {
+	malDir := filepath.Join("..", "..", "testdata", "malicious-repo")
+	var stdout, stderr bytes.Buffer
+
+	code := run([]string{"scan", "--summary", "--no-color", malDir}, &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("expected exit 2, got %d; stderr=%s", code, stderr.String())
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "VERDICT: DANGER") || strings.Contains(out, "Detail:") {
+		t.Fatalf("expected compact summary output without Detail lines, got:\n%s", out)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"scan", "--summary", "--json", malDir}, &stdout, &stderr); code != 1 {
+		t.Fatalf("expected exit 1 for --summary --json conflict, got %d", code)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"help"}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "Examples:") {
+		t.Fatalf("expected Examples: in help output, got code=%d out=%s", code, stdout.String())
+	}
 }
 
 func writeZipForCLITest(t *testing.T, name string, entries map[string]string) string {

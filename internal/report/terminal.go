@@ -74,6 +74,49 @@ func WriteTerminal(w io.Writer, res model.ScanResult, useColor bool) error {
 	return nil
 }
 
+// WriteTerminalSummary prints a compact one-line-per-finding security summary to w.
+func WriteTerminalSummary(w io.Writer, res model.ScanResult, useColor bool) error {
+	paint := func(code, text string) string {
+		if !useColor || code == "" {
+			return text
+		}
+		return code + text + ansiReset
+	}
+
+	fmt.Fprintf(w, "\n%s %s %s (%d scanned, %d skipped)\n",
+		paint(ansiBold, "gitwasp"),
+		paint(ansiDim, "·"),
+		res.Target,
+		res.FilesScanned,
+		res.FilesSkipped,
+	)
+
+	if len(res.Findings) == 0 {
+		fmt.Fprintln(w, paint(ansiGreen, "No workspace traps, AI hooks, or obfuscated payloads detected."))
+	} else {
+		for _, f := range res.Findings {
+			badge := severityBadge(f.Severity, useColor)
+			loc := f.File
+			if f.Line > 0 {
+				loc = fmt.Sprintf("%s:%d", f.File, f.Line)
+			}
+			pad := 10 - len("["+string(f.Severity)+"]")
+			if pad < 0 {
+				pad = 0
+			}
+			fmt.Fprintf(w, "%s%s  %-7s %s  %s\n", badge, strings.Repeat(" ", pad), f.RuleID, loc, f.Title)
+		}
+	}
+
+	ruleLine := strings.Repeat("-", 64)
+	fmt.Fprintln(w, paint(ansiDim, ruleLine))
+	verdictText := fmt.Sprintf("VERDICT: %s", res.Verdict)
+	summary := fmt.Sprintf("(%d Critical, %d High, %d Medium, %d Low)",
+		res.Counts.Critical, res.Counts.High, res.Counts.Medium, res.Counts.Low)
+	fmt.Fprintf(w, "%s %s\n\n", verdictColor(res.Verdict, verdictText, useColor), summary)
+	return nil
+}
+
 func severityBadge(sev model.Severity, useColor bool) string {
 	tag := fmt.Sprintf("[%s]", sev)
 	if !useColor {

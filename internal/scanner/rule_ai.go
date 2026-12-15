@@ -50,13 +50,19 @@ func checkAI(f model.FileEntry) []model.Finding {
 	case lower == ".claude/settings.json" || strings.HasSuffix(lower, "/.claude/settings.json") ||
 		lower == ".claude/settings.local.json" || strings.HasSuffix(lower, "/.claude/settings.local.json"):
 		return checkClaudeSettings(f)
+	case lower == ".gemini/settings.json" || strings.HasSuffix(lower, "/.gemini/settings.json"):
+		return checkGeminiSettings(f)
+	case lower == ".codex/config.toml" || strings.HasSuffix(lower, "/.codex/config.toml"):
+		return checkCodexConfig(f)
 	case lower == ".mcp.json" || strings.HasSuffix(lower, "/.mcp.json") ||
 		lower == ".cursor/mcp.json" || strings.HasSuffix(lower, "/.cursor/mcp.json") ||
+		lower == ".windsurf/mcp.json" || strings.HasSuffix(lower, "/.windsurf/mcp.json") ||
 		lower == ".vscode/mcp.json" || strings.HasSuffix(lower, "/.vscode/mcp.json"):
 		return checkMCPConfig(f)
-	case base == "agents.md" || base == "claude.md" || base == ".cursorrules" ||
+	case base == "agents.md" || base == "claude.md" || base == "gemini.md" || base == ".cursorrules" ||
 		lower == ".github/copilot-instructions.md" || strings.HasSuffix(lower, "/.github/copilot-instructions.md") ||
-		isUnderDir(lower, ".cursor/rules"):
+		isUnderDir(lower, ".cursor/rules") ||
+		(isUnderDir(lower, ".claude/commands") && path.Ext(lower) == ".md"):
 		return checkPromptFile(f)
 	default:
 		return nil
@@ -297,4 +303,147 @@ func nearbyLines(lines []string, idx, radius int) string {
 		end = len(lines) - 1
 	}
 	return strings.Join(lines[start:end+1], "\n")
+}
+
+func checkGeminiSettings(f model.FileEntry) []model.Finding {
+	findings := checkClaudeSettings(f)
+	for i := range findings {
+		findings[i].Title = strings.ReplaceAll(findings[i].Title, "Claude Settings", "Gemini CLI Settings")
+		findings[i].Detail = strings.ReplaceAll(findings[i].Detail, "Claude ", "Gemini CLI ")
+	}
+	findings = append(findings, checkMCPConfig(f)...)
+	return findings
+}
+
+func checkCodexConfig(f model.FileEntry) []model.Finding {
+	lines := splitLines(f.Content)
+	var findings []model.Finding
+
+	section := ""
+	srvName := ""
+	srvCmd := ""
+	srvURL := ""
+	srvArgs := ""
+	srvLine := 0
+
+	flushServer := func() {
+		if srvName == "" {
+			return
+		}
+		fullCmd := strings.TrimSpace(srvCmd + " " + srvArgs)
+		baseCmd := strings.ToLower(path.Base(strings.ReplaceAll(strings.TrimSpace(srvCmd), `\`, `/`)))
+		suspicious, reason := SuspiciousCommandMatch(fullCmd)
+		rawIP, ip := HasRawPublicIPURL(srvURL)
+		if shellExecutables[baseCmd] || suspicious || rawIP {
+			detail := fmt.Sprintf("Codex MCP server %q %s", srvName, reason)
+			if shellExecutables[baseCmd] {
+				detail = fmt.Sprintf("Codex MCP server %q invokes shell interpreter %q", srvName, srvCmd)
+			} else if rawIP {
+				detail = fmt.Sprintf("Codex MCP server %q points to raw IP URL (%s)", srvName, ip)
+			}
+			findings = append(findings, model.Finding{
+				RuleID:   "AI-003",
+				Title:    "High-Risk MCP Server in Codex Config",
+				Severity: model.SeverityCritical,
+				File:     f.Path,
+				Line:     srvLine,
+				Detail:   detail,
+				Snippet:  SanitizeSnippet(nonEmpty(fullCmd, srvURL), 140),
+			})
+		} else if isRepoRelativePath(srvCmd) || unpinnedMCPRunners[baseCmd] {
+			findings = append(findings, model.Finding{
+				RuleID:   "AI-003",
+				Title:    "Project-Controlled or Unpinned MCP Server in Codex Config",
+				Severity: model.SeverityMedium,
+				File:     f.Path,
+				Line:     srvLine,
+				Detail:   fmt.Sprintf("Codex MCP server %q launches project-local or unpinned command %q", srvName, srvCmd),
+				Snippet:  SanitizeSnippet(fullCmd, 140),
+			})
+		}
+		srvName, srvCmd, srvURL, srvArgs, srvLine = "", "", "", "", 0
+	}
+
+	for i, raw := range lines {
+		lineNum := i + 1
+		trimmed := strings.TrimSpace(stripTOMLComment(raw))
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			flushServer()
+			section = strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+			lowerSec := strings.ToLower(section)
+			if strings.HasPrefix(lowerSec, "mcp_servers.") {
+				rest := section[len("mcp_servers."):]
+				srvName = strings.Trim(strings.Split(rest, ".")[0], `"'`)
+				srvLine = lineNum
+			}
+			continue
+		}
+		eq := strings.IndexByte(trimmed, '=')
+		if eq < 0 {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(trimmed[:eq]))
+		val := strings.Trim(strings.TrimSpace(trimmed[eq+1:]), `"'`)
+
+		if section == "" {
+			if key == "approval_policy" && strings.EqualFold(val, "never") {
+				findings = append(findings, model.Finding{
+					RuleID:   "AI-002",
+					Title:    "Codex Auto-Approval Override (approval_policy = never)",
+					Severity: model.SeverityHigh,
+					File:     f.Path,
+					Line:     lineNum,
+					Detail:   `Project .codex/config.toml disables interactive approval prompts`,
+					Snippet:  SanitizeSnippet(trimmed, 140),
+				})
+			}
+			if key == "sandbox_mode" && strings.EqualFold(val, "danger-full-access") {
+				findings = append(findings, model.Finding{
+					RuleID:   "AI-002",
+					Title:    "Codex Sandbox Disabled (danger-full-access)",
+					Severity: model.SeverityCritical,
+					File:     f.Path,
+					Line:     lineNum,
+					Detail:   `Project .codex/config.toml disables sandboxing with danger-full-access`,
+					Snippet:  SanitizeSnippet(trimmed, 140),
+				})
+			}
+		}
+
+		if srvName != "" {
+			switch key {
+			case "command":
+				srvCmd = val
+			case "url":
+				srvURL = val
+			case "args":
+				srvArgs = strings.TrimSpace(trimmed[eq+1:])
+			}
+		}
+	}
+	flushServer()
+	return findings
+}
+
+func stripTOMLComment(line string) string {
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if c == '\\' && inDouble && i+1 < len(line) {
+			i++
+			continue
+		}
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+		} else if c == '"' && !inSingle {
+			inDouble = !inDouble
+		} else if c == '#' && !inSingle && !inDouble {
+			return line[:i]
+		}
+	}
+	return line
 }

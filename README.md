@@ -154,10 +154,10 @@ flowchart LR
 
 Whether you're reviewing a take-home coding test, cloning a repo to experiment with an AI coding agent, or onboarding onto an unfamiliar codebase, modern lures often run **before you ever type `npm run dev`**:
 
-- **`.vscode/tasks.json`** with `"runOn": "folderOpen"` and hidden terminals
-- **`.claude/settings.json`** `SessionStart` hooks and `ANTHROPIC_BASE_URL` overrides (`CVE-2025-59536`, `CVE-2026-21852`)
-- **`.mcp.json` / `.cursor/mcp.json`** shell-invoking MCP servers and **`AGENTS.md` / `CLAUDE.md` / `.cursorrules`** indirect prompt injections
-- **`package.json`** `postinstall` / `preinstall` obfuscated scripts and rogue **`.npmrc`** registries
+- **`.vscode/tasks.json`** with `"runOn": "folderOpen"` and hidden terminals, **`.devcontainer/devcontainer.json`** (`initializeCommand` host execution & sensitive mounts), and **`.zed/tasks.json`**
+- **`.claude/settings.json`**, **`.gemini/settings.json`**, **`.codex/config.toml`**, **`.mcp.json` / `.cursor/mcp.json` / `.windsurf/mcp.json`**, and AI instruction files (**`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `.cursorrules` / `.claude/commands/*.md`**)
+- **`package.json`** lifecycle scripts, rogue **`.npmrc`**, **`.cargo/config.toml`** (`rustc-wrapper`), **`requirements.txt` / `pyproject.toml`**, and **`Makefile` / `justfile`**
+- **`.github/workflows/*.yml`** (`pull_request_target` checkout pwn-request, `${{ github.event.* }}` script injection, `permissions: write-all`)
 - **`.githooks/*`**, **`.gitmodules`**, **`.git/info/attributes`**, and **`.git/config`** (`filter.*.clean/smudge`, `core.fsmonitor`, `core.sshCommand`, `core.hooksPath`, `diff.external`)
 - **Trojanized `.zip` / `.tar.gz` archives** embedding pre-built `.git/` directories to bypass `git clone` safety boundaries
 - **Trojan Source** BiDi overrides, zero-width Unicode, horizontal whitespace scroll-hiding, AES-GCM encrypted `eval` loaders, and **EtherHiding** blockchain C2 scripts
@@ -243,6 +243,7 @@ gitwasp scan --json ./coding-test.zip
 
 ```bash
 gitwasp scan ./path/to/untrusted-repo
+gitwasp scan --summary ./path/to/untrusted-repo
 gitwasp scan --json ./path/to/untrusted-repo
 gitwasp scan --sarif ./path/to/untrusted-repo > gitwasp.sarif
 ```
@@ -263,6 +264,7 @@ To upload alerts directly to GitHub **Security → Code scanning**:
 
 | Flag | Commands | Description |
 | :--- | :--- | :--- |
+| `--summary` | `scan` | Output compact one-line-per-finding summary |
 | `--json` | `scan` | Output machine-readable JSON |
 | `--sarif` | `scan` | Output OASIS SARIF 2.1.0 JSON for GitHub Code Scanning / IDE SARIF viewers |
 | `--no-color` | `scan`, `clone` | Disable ANSI terminal colors (also respects `NO_COLOR`) |
@@ -296,28 +298,37 @@ To upload alerts directly to GitHub **Security → Code scanning**:
 
 | Family | IDs | Focus |
 | :--- | :--- | :--- |
-| **IDE Traps** | `IDE-001`..`IDE-003` | `.vscode/tasks.json` (`folderOpen`), `launch.json`, `settings.json` |
-| **AI Agents** | `AI-001`..`AI-004` | Claude hooks & env hijacks, MCP servers, prompt injection in instruction files |
-| **Packages & Env** | `PKG-001`..`PKG-003` | Lifecycle scripts, rogue `.npmrc`, `.envrc`, `setup.py` |
+| **IDE & Containers** | `IDE-001`..`IDE-005` | `.vscode/*`, `.devcontainer/devcontainer.json`, `.zed/*` |
+| **AI Agents** | `AI-001`..`AI-004` | Claude, Gemini CLI, Codex, Cursor, Windsurf hooks/MCP & prompt injection |
+| **Packages & Build** | `PKG-001`..`PKG-006` | npm, Cargo, Python (`requirements*.txt`, `pyproject.toml`, `setup.py`), `.envrc`, `Makefile`/`justfile` |
 | **Git Internals** | `GIT-001`..`GIT-004` | Hooks, `.gitmodules`, `.git/config`, `.git/info/attributes`, unexpected `.git/*` files |
+| **GitHub Actions** | `CI-001`..`CI-003` | `pull_request_target` pwn-request, script injection, `permissions: write-all` |
 | **Archives** | `ARC-001`..`ARC-002` | Embedded `.git/` directories and Zip/Tar Slip path traversals |
 | **Obfuscation & C2** | `OBF-001`..`OBF-004` | Trojan Source Unicode, scroll-hiding, encrypted loaders, EtherHiding RPCs |
 
 <details>
-<summary><strong>Expand full rule reference (20 rules)</strong></summary>
+<summary><strong>Expand full rule reference (28 rules)</strong></summary>
 
 | Rule ID | Target | What It Detects |
 | :--- | :--- | :--- |
 | `IDE-001` | `.vscode/tasks.json` | Auto-execution via `runOptions.runOn: "folderOpen"`, especially with `reveal: "never"` or shell/network payloads |
 | `IDE-002` | `.vscode/tasks.json`, `launch.json` | Obfuscated, Base64, encoded PowerShell, pipe-to-shell, or disguised asset execution |
 | `IDE-003` | `.vscode/settings.json` | Repo-relative executable overrides, `LD_PRELOAD`/`NODE_OPTIONS` terminal env injection, workspace trust disabled |
-| `AI-001` | `.claude/settings*.json` | Project hooks (`SessionStart`, `PreToolUse`, etc.) executing commands |
-| `AI-002` | `.claude/settings*.json` | `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` / `NODE_OPTIONS` overrides, `enableAllProjectMcpServers: true` |
-| `AI-003` | `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json` | Shell-spawning MCP servers, raw-IP URLs, or unpinned/local commands |
-| `AI-004` | `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, Copilot instructions | Stealth prompt injection directives paired with command/exfiltration cues |
+| `IDE-004` | `.devcontainer/devcontainer.json` | Host-side `initializeCommand`, suspicious lifecycle hooks, `privileged: true`, and sensitive mounts (`docker.sock`, `~/.ssh`, `~/.aws`) |
+| `IDE-005` | `.zed/tasks.json`, `.zed/settings.json` | Suspicious or hidden shell/network tasks, workspace-relative LSP binary or terminal shell overrides |
+| `AI-001` | `.claude/settings*.json`, `.gemini/settings.json` | Project hooks (`SessionStart`, `PreToolUse`, etc.) executing commands |
+| `AI-002` | `.claude/settings*.json`, `.gemini/settings.json`, `.codex/config.toml` | `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` / `NODE_OPTIONS` overrides, `enableAllProjectMcpServers`, `approval_policy = "never"`, `sandbox_mode = "danger-full-access"` |
+| `AI-003` | `.mcp.json`, `.cursor/mcp.json`, `.windsurf/mcp.json`, `.vscode/mcp.json`, `.gemini/settings.json`, `.codex/config.toml` | Shell-spawning MCP servers, raw-IP URLs, or unpinned/local commands |
+| `AI-004` | `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.claude/commands/*.md`, Copilot instructions | Stealth prompt injection directives paired with command/exfiltration cues |
 | `PKG-001` | `package.json` | Suspicious or non-allowlisted `preinstall` / `install` / `postinstall` / `prepare` scripts |
 | `PKG-002` | `.npmrc` | Non-standard package registries, `onload-script`, or `script-shell` overrides |
 | `PKG-003` | `.envrc`, `setup.py` | Automatic direnv execution or `setup.py` system commands combined with network/obfuscation |
+| `PKG-004` | `.cargo/config.toml`, `.cargo/config` | `rustc-wrapper`, `rustc-workspace-wrapper`, repo-relative `linker`/`runner`/`rustflags`, or custom Cargo registry index |
+| `PKG-005` | `requirements*.txt`, `pyproject.toml` | Custom pip index URLs, insecure HTTP VCS dependencies, raw-IP package URLs, or non-standard build backends |
+| `PKG-006` | `Makefile`, `GNUmakefile`, `justfile` | Suspicious download-to-shell, Base64/eval, encoded PowerShell, or disguised asset execution |
+| `CI-001` | `.github/workflows/*.yml` | `pull_request_target` combined with `actions/checkout` ref pointing to PR head (`pwn-request`) |
+| `CI-002` | `.github/workflows/*.yml` | Untrusted `${{ github.event.* }}` / `github.head_ref` expressions interpolated directly inside `run:` |
+| `CI-003` | `.github/workflows/*.yml` | Overly broad `permissions: write-all` |
 | `GIT-001` | `.githooks/*`, `.husky/*`, `.git/hooks/*` | Malicious payloads, network calls, or payloads hidden behind >=40 decoy comment/blank lines |
 | `GIT-002` | `.gitmodules` | Dangerous `ext::`, `file://`, raw-IP, or `../` path-traversal submodule URLs |
 | `GIT-003` | `.git/config` | `filter.*.clean/smudge/process`, `diff.external`, `core.fsmonitor`, `core.sshCommand`, `core.hooksPath`, `core.askPass`, `!` shell aliases, custom `credential.helper`, `[include]` |

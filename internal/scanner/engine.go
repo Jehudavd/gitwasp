@@ -14,6 +14,7 @@ var allRules = []ruleFunc{
 	checkAI,
 	checkPkg,
 	checkGit,
+	checkCI,
 	checkObf,
 }
 
