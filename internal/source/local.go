@@ -49,6 +49,38 @@ var vscodeTargets = map[string]bool{
 	"mcp.json":      true,
 }
 
+var jetbrainsTargetXMLs = map[string]bool{
+	"watchertasks.xml":         true,
+	"workspace.xml":            true,
+	"tasks.xml":                true,
+	"externaldependencies.xml": true,
+}
+
+// knownSubdirPrefixes ordered longest-first so nested folders preserve exact context
+// when a user scans a subdirectory directly (e.g. `gitwasp scan .github/workflows`).
+var knownSubdirPrefixes = []string{
+	".idea/runconfigurations",
+	".github/workflows",
+	".claude/commands",
+	".cursor/rules",
+	".devcontainer",
+	".git/hooks",
+	".git/info",
+	".githooks",
+	".windsurf",
+	".vscode",
+	".claude",
+	".gemini",
+	".codex",
+	".cursor",
+	".cargo",
+	".husky",
+	".idea",
+	".zed",
+	".git",
+	"requirements",
+}
+
 var standardGitRootFiles = map[string]bool{
 	"config":              true,
 	"head":                true,
@@ -80,6 +112,22 @@ var standardGitRootFiles = map[string]bool{
 	"tag_editmsg":         true,
 }
 
+// inferScanContextPrefix preserves sensitive folder context when the user passes
+// a subdirectory directly (for example `.github/workflows` or `repo/.vscode`).
+func inferScanContextPrefix(root string) string {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		absRoot = filepath.Clean(root)
+	}
+	norm := strings.ToLower(strings.TrimSuffix(filepath.ToSlash(absRoot), "/"))
+	for _, prefix := range knownSubdirPrefixes {
+		if norm == prefix || strings.HasSuffix(norm, "/"+prefix) {
+			return prefix
+		}
+	}
+	return ""
+}
+
 // IsUnexpectedGitRootFile reports whether relPath is a non-standard file located
 // directly inside a .git/ directory (for example, a disguised .git/ltr script).
 func IsUnexpectedGitRootFile(relPath string) bool {
@@ -108,6 +156,29 @@ func isWorkflowYAML(lower string) bool {
 	}
 	ext := path.Ext(lower)
 	return ext == ".yml" || ext == ".yaml"
+}
+
+func isJetBrainsTargetXML(lower, dir, base string) bool {
+	if path.Ext(base) != ".xml" {
+		return false
+	}
+	if (dir == ".idea" || strings.HasSuffix(dir, "/.idea")) && jetbrainsTargetXMLs[base] {
+		return true
+	}
+	return strings.HasPrefix(lower, ".idea/runconfigurations/") || strings.Contains(lower, "/.idea/runconfigurations/")
+}
+
+func isDockerfile(base string) bool {
+	return base == "dockerfile" || strings.HasPrefix(base, "dockerfile.") || strings.HasSuffix(base, ".dockerfile")
+}
+
+func isComposeFile(base string) bool {
+	switch base {
+	case "compose.yml", "compose.yaml", "docker-compose.yml", "docker-compose.yaml":
+		return true
+	}
+	return (strings.HasPrefix(base, "docker-compose.") || strings.HasPrefix(base, "compose.")) &&
+		(strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml"))
 }
 
 func isRequirementsFile(lower, base string) bool {
@@ -151,8 +222,8 @@ func IsSkippedPath(relPath string) bool {
 }
 
 // RemotePriority returns a fetch priority for remote pre-clone scanning (1 = highest,
-// 3 = lowest, 0 = do not fetch remotely). Keeping remote JS fetches limited to root or
-// scripts/hooks/bin directories avoids exhausting unauthenticated GitHub API rate limits.
+// 3 = lowest, 0 = do not fetch remotely via tree+blob API). Keeping remote JS/Go fetches
+// bounded avoids exhausting unauthenticated GitHub API rate limits in api mode.
 func RemotePriority(relPath string) int {
 	norm := path.Clean(filepath.ToSlash(relPath))
 	if norm == "." || norm == "" {
@@ -171,6 +242,9 @@ func RemotePriority(relPath string) int {
 		return 1
 	}
 	if (dir == ".zed" || strings.HasSuffix(dir, "/.zed")) && (base == "tasks.json" || base == "settings.json") {
+		return 1
+	}
+	if isJetBrainsTargetXML(lower, dir, base) {
 		return 1
 	}
 	if (dir == ".claude" || strings.HasSuffix(dir, "/.claude")) &&
@@ -231,8 +305,11 @@ func RemotePriority(relPath string) int {
 		return 1
 	}
 
-	// Priority 2: Shell, batch, and build runner scripts.
-	if base == "makefile" || base == "gnumakefile" || base == "justfile" {
+	// Priority 2: Shell, batch, build runner, container configs, and pytest conftest.py.
+	if base == "makefile" || base == "gnumakefile" || base == "justfile" || base == "conftest.py" {
+		return 2
+	}
+	if isDockerfile(base) || isComposeFile(base) {
 		return 2
 	}
 	switch ext {
@@ -257,7 +334,7 @@ func RemotePriority(relPath string) int {
 	}
 }
 
-// IsRemoteTargetFile reports whether relPath should be fetched during remote pre-clone scans.
+// IsRemoteTargetFile reports whether relPath should be fetched during remote pre-clone API scans.
 func IsRemoteTargetFile(relPath string) bool {
 	return !IsSkippedPath(relPath) && RemotePriority(relPath) > 0
 }
@@ -273,7 +350,7 @@ func IsTargetFile(relPath string) bool {
 	base := path.Base(lower)
 	dir := path.Dir(lower)
 
-	// VS Code, Dev Container, and Zed configuration files
+	// VS Code, Dev Container, Zed, and JetBrains configuration files
 	if (dir == ".vscode" || strings.HasSuffix(dir, "/.vscode")) && vscodeTargets[base] {
 		return true
 	}
@@ -281,6 +358,9 @@ func IsTargetFile(relPath string) bool {
 		return true
 	}
 	if (dir == ".zed" || strings.HasSuffix(dir, "/.zed")) && (base == "tasks.json" || base == "settings.json") {
+		return true
+	}
+	if isJetBrainsTargetXML(lower, dir, base) {
 		return true
 	}
 
@@ -320,13 +400,13 @@ func IsTargetFile(relPath string) bool {
 		return true
 	}
 
-	// GitHub Actions workflows
-	if isWorkflowYAML(lower) {
+	// GitHub Actions workflows & container configs
+	if isWorkflowYAML(lower) || isDockerfile(base) || isComposeFile(base) {
 		return true
 	}
 
 	// Package manager / build / environment setup files
-	if base == "package.json" || base == ".npmrc" || base == ".envrc" || base == "setup.py" || base == "pyproject.toml" {
+	if base == "package.json" || base == ".npmrc" || base == ".envrc" || base == "setup.py" || base == "pyproject.toml" || base == "conftest.py" {
 		return true
 	}
 	if isRequirementsFile(lower, base) {
@@ -361,8 +441,9 @@ func IsTargetFile(relPath string) bool {
 		return true
 	}
 
-	// Standalone script files & TypeScript build configs
-	if scriptExts[path.Ext(lower)] || isBuildConfigTS(base) {
+	// Standalone script files, TypeScript build configs, and Go source (for //go:generate).
+	ext := path.Ext(lower)
+	if scriptExts[ext] || isBuildConfigTS(base) || ext == ".go" {
 		return true
 	}
 
@@ -370,7 +451,9 @@ func IsTargetFile(relPath string) bool {
 }
 
 // CollectLocal walks root safely without executing code or following symlinks,
-// returning target files up to MaxFiles and MaxFileSize.
+// returning target files up to MaxFiles and MaxFileSize. If root points directly
+// at a known sensitive subdirectory (such as .github/workflows or .vscode), its
+// directory prefix is preserved so path-scoped rules still trigger accurately.
 func CollectLocal(root string) ([]model.FileEntry, int, error) {
 	info, err := os.Stat(root)
 	if err != nil {
@@ -380,6 +463,7 @@ func CollectLocal(root string) ([]model.FileEntry, int, error) {
 		return nil, 0, fmt.Errorf("%q is not a directory", root)
 	}
 
+	ctxPrefix := inferScanContextPrefix(root)
 	files := make([]model.FileEntry, 0)
 	skipped := 0
 
@@ -400,6 +484,9 @@ func CollectLocal(root string) ([]model.FileEntry, int, error) {
 		relSlash := filepath.ToSlash(rel)
 		if relSlash == "." {
 			return nil
+		}
+		if ctxPrefix != "" {
+			relSlash = ctxPrefix + "/" + relSlash
 		}
 		relLower := strings.ToLower(relSlash)
 

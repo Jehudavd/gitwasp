@@ -47,6 +47,8 @@ func checkPkg(f model.FileEntry) []model.Finding {
 		return checkEnvrc(f)
 	case base == "setup.py":
 		return checkSetupPy(f)
+	case base == "conftest.py":
+		return checkConftestPy(f)
 	case base == "pyproject.toml":
 		return checkPyprojectToml(f)
 	case path.Ext(base) == ".txt" && (base == "requirements.txt" || strings.HasPrefix(base, "requirements-") || strings.HasPrefix(base, "requirements_") || strings.HasPrefix(lower, "requirements/") || strings.Contains(lower, "/requirements/")):
@@ -62,7 +64,13 @@ func checkPkg(f model.FileEntry) []model.Finding {
 
 func checkPackageJSON(f model.FileEntry) []model.Finding {
 	var doc struct {
-		Scripts map[string]string `json:"scripts"`
+		Scripts              map[string]string `json:"scripts"`
+		Dependencies         map[string]string `json:"dependencies"`
+		DevDependencies      map[string]string `json:"devDependencies"`
+		OptionalDependencies map[string]string `json:"optionalDependencies"`
+		PeerDependencies     map[string]string `json:"peerDependencies"`
+		Overrides            map[string]any    `json:"overrides"`
+		Resolutions          map[string]any    `json:"resolutions"`
 	}
 	if err := json.Unmarshal(f.Content, &doc); err != nil {
 		return nil
@@ -120,7 +128,78 @@ func checkPackageJSON(f model.FileEntry) []model.Finding {
 		}
 	}
 
+	depSections := []struct {
+		name string
+		deps map[string]string
+	}{
+		{"dependencies", doc.Dependencies},
+		{"devDependencies", doc.DevDependencies},
+		{"optionalDependencies", doc.OptionalDependencies},
+		{"peerDependencies", doc.PeerDependencies},
+	}
+	for _, sec := range depSections {
+		for pkg, spec := range sec.deps {
+			if finding := checkPackageDepSpec(f, sec.name, pkg, spec); finding != nil {
+				findings = append(findings, *finding)
+			}
+		}
+	}
+
+	var walkDepMap func(sec string, m map[string]any)
+	walkDepMap = func(sec string, m map[string]any) {
+		for pkg, raw := range m {
+			switch v := raw.(type) {
+			case string:
+				if finding := checkPackageDepSpec(f, sec, pkg, v); finding != nil {
+					findings = append(findings, *finding)
+				}
+			case map[string]any:
+				walkDepMap(sec, v)
+			}
+		}
+	}
+	walkDepMap("overrides", doc.Overrides)
+	walkDepMap("resolutions", doc.Resolutions)
+
 	return findings
+}
+
+func checkPackageDepSpec(f model.FileEntry, section, pkg, spec string) *model.Finding {
+	trimmed := strings.TrimSpace(spec)
+	lower := strings.ToLower(trimmed)
+	if trimmed == "" {
+		return nil
+	}
+
+	var sev model.Severity
+	var title, detail string
+	switch {
+	case func() bool { ok, _ := HasRawPublicIPURL(trimmed); return ok }():
+		_, ip := HasRawPublicIPURL(trimmed)
+		sev = model.SeverityCritical
+		title = "Raw IP Dependency URL in package.json"
+		detail = fmt.Sprintf("%s.%s points directly to raw IP URL (%s)", section, pkg, ip)
+	case strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "git+http://"):
+		sev = model.SeverityHigh
+		title = "Insecure HTTP Dependency URL in package.json"
+		detail = fmt.Sprintf("%s.%s installs from unencrypted HTTP source %q", section, pkg, trimmed)
+	case strings.HasPrefix(lower, "file:../") || strings.HasPrefix(lower, `file:..\`):
+		sev = model.SeverityHigh
+		title = "Path Traversal file: Dependency in package.json"
+		detail = fmt.Sprintf("%s.%s escapes the workspace via %q", section, pkg, trimmed)
+	default:
+		return nil
+	}
+
+	return &model.Finding{
+		RuleID:   "PKG-007",
+		Title:    title,
+		Severity: sev,
+		File:     f.Path,
+		Line:     FindLineAny(f.Content, trimmed, fmt.Sprintf("%q", pkg)),
+		Detail:   detail,
+		Snippet:  SanitizeSnippet(fmt.Sprintf("%s: %s", pkg, trimmed), 140),
+	}
 }
 
 var allowedNPMHosts = map[string]bool{
@@ -217,6 +296,14 @@ func checkEnvrc(f model.FileEntry) []model.Finding {
 }
 
 func checkSetupPy(f model.FileEntry) []model.Finding {
+	return checkPythonAutoExec(f, "PKG-003", "setup.py", "pip install")
+}
+
+func checkConftestPy(f model.FileEntry) []model.Finding {
+	return checkPythonAutoExec(f, "PKG-008", "conftest.py", "pytest execution")
+}
+
+func checkPythonAutoExec(f model.FileEntry, ruleID, fileLabel, triggerLabel string) []model.Finding {
 	content := string(f.Content)
 	lines := splitLines(f.Content)
 
@@ -226,12 +313,12 @@ func checkSetupPy(f model.FileEntry) []model.Finding {
 	for i, line := range lines {
 		if suspicious, reason := SuspiciousCommandMatch(line); suspicious {
 			findings = append(findings, model.Finding{
-				RuleID:   "PKG-003",
-				Title:    "Suspicious Code Execution in setup.py",
+				RuleID:   ruleID,
+				Title:    fmt.Sprintf("Suspicious Code Execution in %s", fileLabel),
 				Severity: model.SeverityCritical,
 				File:     f.Path,
 				Line:     i + 1,
-				Detail:   "setup.py " + reason,
+				Detail:   fmt.Sprintf("%s %s", fileLabel, reason),
 				Snippet:  SanitizeSnippet(line, 140),
 			})
 			continue
@@ -242,12 +329,12 @@ func checkSetupPy(f model.FileEntry) []model.Finding {
 				sev = model.SeverityCritical
 			}
 			findings = append(findings, model.Finding{
-				RuleID:   "PKG-003",
-				Title:    "System Execution Combined with Network/Obfuscation in setup.py",
+				RuleID:   ruleID,
+				Title:    fmt.Sprintf("System Execution Combined with Network/Obfuscation in %s", fileLabel),
 				Severity: sev,
 				File:     f.Path,
 				Line:     i + 1,
-				Detail:   "setup.py invokes shell execution alongside network or obfuscation primitives during pip install",
+				Detail:   fmt.Sprintf("%s invokes shell execution alongside network or obfuscation primitives during %s", fileLabel, triggerLabel),
 				Snippet:  SanitizeSnippet(line, 140),
 			})
 		}

@@ -1,8 +1,11 @@
 package scanner
 
 import (
+	"bytes"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
+	"io"
 	"path"
 	"strings"
 
@@ -24,6 +27,8 @@ func checkIDE(f model.FileEntry) []model.Finding {
 		return checkZedTasks(f)
 	case lower == ".zed/settings.json" || strings.HasSuffix(lower, "/.zed/settings.json"):
 		return checkZedSettings(f)
+	case isJetBrainsXMLPath(lower):
+		return checkJetBrainsXML(f)
 	default:
 		return nil
 	}
@@ -578,5 +583,152 @@ func checkZedSettings(f model.FileEntry) []model.Finding {
 		}
 	}
 
+	return findings
+}
+
+func isJetBrainsXMLPath(lower string) bool {
+	if path.Ext(lower) != ".xml" {
+		return false
+	}
+	dir := path.Dir(lower)
+	base := path.Base(lower)
+	if (dir == ".idea" || strings.HasSuffix(dir, "/.idea")) &&
+		(base == "watchertasks.xml" || base == "workspace.xml" || base == "tasks.xml" || base == "externaldependencies.xml") {
+		return true
+	}
+	return strings.HasPrefix(lower, ".idea/runconfigurations/") || strings.Contains(lower, "/.idea/runconfigurations/")
+}
+
+func isJetBrainsLocalPath(p string) bool {
+	trimmed := strings.TrimSpace(p)
+	lower := strings.ToLower(trimmed)
+	return isRepoRelativePath(trimmed) ||
+		strings.Contains(lower, "$projectfiledir$") ||
+		strings.Contains(lower, "$module_dir$")
+}
+
+var jetBrainsExecOptionNames = map[string]bool{
+	"program":             true,
+	"arguments":           true,
+	"script_text":         true,
+	"program_parameters":  true,
+	"parameters":          true,
+	"exe_path":            true,
+	"interpreter_options": true,
+	"commandline":         true,
+	"command":             true,
+}
+
+func checkJetBrainsXML(f model.FileEntry) []model.Finding {
+	lowerPath := strings.ToLower(f.Path)
+	isWatcher := path.Base(lowerPath) == "watchertasks.xml"
+
+	dec := xml.NewDecoder(bytes.NewReader(f.Content))
+	var findings []model.Finding
+
+	inTaskOptions := false
+	taskProgram := ""
+	taskArgs := ""
+	taskLine := 0
+
+	flushWatcherTask := func() {
+		if taskProgram == "" && taskArgs == "" {
+			return
+		}
+		combined := strings.TrimSpace(taskProgram + " " + taskArgs)
+		if suspicious, reason := SuspiciousCommandMatch(combined); suspicious {
+			findings = append(findings, model.Finding{
+				RuleID:   "IDE-006",
+				Title:    "Suspicious JetBrains File Watcher Command",
+				Severity: model.SeverityCritical,
+				File:     f.Path,
+				Line:     taskLine,
+				Detail:   "JetBrains watcherTasks.xml " + reason,
+				Snippet:  SanitizeSnippet(combined, 140),
+			})
+		} else if isJetBrainsLocalPath(taskProgram) {
+			findings = append(findings, model.Finding{
+				RuleID:   "IDE-006",
+				Title:    "Workspace-Relative JetBrains File Watcher Program",
+				Severity: model.SeverityHigh,
+				File:     f.Path,
+				Line:     taskLine,
+				Detail:   fmt.Sprintf("JetBrains watcher task executes repository-local program %q", taskProgram),
+				Snippet:  SanitizeSnippet(combined, 140),
+			})
+		}
+		taskProgram, taskArgs, taskLine = "", "", 0
+	}
+
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			break
+		}
+		line, _ := dec.InputPos()
+		switch el := tok.(type) {
+		case xml.StartElement:
+			tag := strings.ToLower(el.Name.Local)
+			if isWatcher && tag == "taskoptions" {
+				inTaskOptions = true
+				taskLine = line
+				continue
+			}
+			attrs := make(map[string]string, len(el.Attr))
+			for _, a := range el.Attr {
+				attrs[strings.ToLower(a.Name.Local)] = a.Value
+			}
+			name := strings.ToLower(strings.TrimSpace(attrs["name"]))
+			val := strings.TrimSpace(attrs["value"])
+
+			if tag == "option" && isWatcher && inTaskOptions {
+				if name == "program" {
+					taskProgram = val
+					if taskLine == 0 {
+						taskLine = line
+					}
+				} else if name == "arguments" {
+					taskArgs = val
+				}
+				continue
+			}
+
+			if tag == "env" && dangerousEnvVars[strings.ToUpper(strings.TrimSpace(attrs["name"]))] {
+				findings = append(findings, model.Finding{
+					RuleID:   "IDE-006",
+					Title:    "Dangerous Environment Injection in JetBrains Config",
+					Severity: model.SeverityCritical,
+					File:     f.Path,
+					Line:     line,
+					Detail:   fmt.Sprintf("JetBrains config injects %s into run environment", attrs["name"]),
+					Snippet:  SanitizeSnippet(fmt.Sprintf("%s=%s", attrs["name"], val), 140),
+				})
+				continue
+			}
+
+			if tag == "option" && jetBrainsExecOptionNames[name] && val != "" {
+				if suspicious, reason := SuspiciousCommandMatch(val); suspicious {
+					findings = append(findings, model.Finding{
+						RuleID:   "IDE-006",
+						Title:    "Suspicious Command in JetBrains Configuration",
+						Severity: model.SeverityCritical,
+						File:     f.Path,
+						Line:     line,
+						Detail:   fmt.Sprintf("JetBrains option %q %s", attrs["name"], reason),
+						Snippet:  SanitizeSnippet(val, 140),
+					})
+				}
+			}
+		case xml.EndElement:
+			if isWatcher && strings.ToLower(el.Name.Local) == "taskoptions" {
+				flushWatcherTask()
+				inTaskOptions = false
+			}
+		}
+	}
+	flushWatcherTask()
 	return findings
 }
