@@ -76,78 +76,18 @@ func LooksLikeRemoteTarget(raw string) bool {
 
 // ParseGitHubTarget parses HTTPS, SSH, or owner/repo GitHub references into a validated GitHubRepo.
 func ParseGitHubTarget(raw string) (GitHubRepo, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return GitHubRepo{}, fmt.Errorf("empty repository target")
+	remote, err := ParseRemoteTarget(raw)
+	if err != nil {
+		return GitHubRepo{}, err
 	}
-	if strings.ContainsAny(trimmed, "\r\n\x00") || strings.HasPrefix(trimmed, "-") {
-		return GitHubRepo{}, fmt.Errorf("invalid repository target %q", raw)
+	if remote.Provider != ProviderGitHub {
+		return GitHubRepo{}, fmt.Errorf("unsupported remote host %q: gitwasp currently supports github.com repositories", remote.Host)
 	}
-
-	var owner, repo, ref string
-
-	switch {
-	case strings.HasPrefix(strings.ToLower(trimmed), "git@"):
-		rest := trimmed[4:]
-		colon := strings.IndexByte(rest, ':')
-		if colon < 0 {
-			return GitHubRepo{}, fmt.Errorf("invalid SSH git URL %q", raw)
-		}
-		host := strings.ToLower(rest[:colon])
-		if host != "github.com" {
-			return GitHubRepo{}, fmt.Errorf("unsupported remote host %q: gitwasp currently supports github.com repositories", host)
-		}
-		parts := strings.Split(strings.Trim(rest[colon+1:], "/"), "/")
-		if len(parts) != 2 {
-			return GitHubRepo{}, fmt.Errorf("invalid GitHub SSH path in %q", raw)
-		}
-		owner = parts[0]
-		repo = strings.TrimSuffix(parts[1], ".git")
-
-	case strings.Contains(trimmed, "://"):
-		u, err := url.Parse(trimmed)
-		if err != nil {
-			return GitHubRepo{}, fmt.Errorf("invalid repository URL %q: %w", raw, err)
-		}
-		scheme := strings.ToLower(u.Scheme)
-		if scheme != "https" && scheme != "http" && scheme != "ssh" {
-			return GitHubRepo{}, fmt.Errorf("unsupported URL scheme %q", u.Scheme)
-		}
-		host := strings.ToLower(u.Hostname())
-		if host != "github.com" {
-			return GitHubRepo{}, fmt.Errorf("unsupported remote host %q: gitwasp currently supports github.com repositories", host)
-		}
-		pathTrimmed := strings.Trim(u.Path, "/")
-		parts := strings.Split(pathTrimmed, "/")
-		if len(parts) < 2 {
-			return GitHubRepo{}, fmt.Errorf("invalid GitHub URL %q: expected https://github.com/<owner>/<repo>", raw)
-		}
-		owner = parts[0]
-		repo = strings.TrimSuffix(parts[1], ".git")
-		if len(parts) >= 4 && parts[2] == "tree" {
-			ref = strings.Join(parts[3:], "/")
-		} else if len(parts) > 2 {
-			return GitHubRepo{}, fmt.Errorf("unsupported GitHub URL path %q: pass repository root or /tree/<ref>", raw)
-		}
-
-	default:
-		parts := strings.Split(strings.Trim(trimmed, "/"), "/")
-		if len(parts) != 2 {
-			return GitHubRepo{}, fmt.Errorf("invalid GitHub target %q: expected owner/repo or https://github.com/owner/repo", raw)
-		}
-		owner = parts[0]
-		repo = strings.TrimSuffix(parts[1], ".git")
-	}
-
-	if !isValidGitHubSegment(owner) || !isValidGitHubSegment(repo) {
-		return GitHubRepo{}, fmt.Errorf("invalid GitHub owner or repository name in %q", raw)
-	}
-
 	return GitHubRepo{
-		Owner:    owner,
-		Repo:     repo,
-		Ref:      ref,
-		CloneURL: fmt.Sprintf("https://github.com/%s/%s.git", owner, repo),
+		Owner:    remote.Owner,
+		Repo:     remote.Repo,
+		Ref:      remote.Ref,
+		CloneURL: remote.CloneURL,
 	}, nil
 }
 
@@ -183,6 +123,11 @@ type githubBlobResp struct {
 // CollectGitHub inspects a remote GitHub repository via the GitHub REST API without
 // cloning or writing any files to local disk.
 func CollectGitHub(ctx context.Context, repo GitHubRepo, opts GitHubOptions) ([]model.FileEntry, int, string, error) {
+	files, skipped, ref, _, err := collectGitHubDetailed(ctx, repo, opts)
+	return files, skipped, ref, err
+}
+
+func collectGitHubDetailed(ctx context.Context, repo GitHubRepo, opts GitHubOptions) ([]model.FileEntry, int, string, []string, error) {
 	apiBase := strings.TrimRight(opts.APIBaseURL, "/")
 	if apiBase == "" {
 		apiBase = defaultGitHubAPIBase
@@ -194,10 +139,7 @@ func CollectGitHub(ctx context.Context, repo GitHubRepo, opts GitHubOptions) ([]
 	if token == "" {
 		token = strings.TrimSpace(os.Getenv("GH_TOKEN"))
 	}
-	client := opts.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: defaultHTTPTimeout}
-	}
+	client := safeRedirectClient(opts.HTTPClient)
 	workers := opts.Concurrency
 	if workers <= 0 {
 		workers = defaultRemoteWorkers
@@ -215,10 +157,10 @@ func CollectGitHub(ctx context.Context, repo GitHubRepo, opts GitHubOptions) ([]
 		metaURL := fmt.Sprintf("%s/repos/%s/%s", apiBase, url.PathEscape(repo.Owner), url.PathEscape(repo.Repo))
 		var meta githubRepoMeta
 		if err := fetchGitHubJSON(ctx, client, metaURL, token, repo, "", &meta); err != nil {
-			return nil, 0, "", err
+			return nil, 0, "", nil, err
 		}
 		if strings.TrimSpace(meta.DefaultBranch) == "" {
-			return nil, 0, "", fmt.Errorf("GitHub API did not return a default branch for %s/%s", repo.Owner, repo.Repo)
+			return nil, 0, "", nil, fmt.Errorf("GitHub API did not return a default branch for %s/%s", repo.Owner, repo.Repo)
 		}
 		ref = meta.DefaultBranch
 	}
@@ -227,7 +169,12 @@ func CollectGitHub(ctx context.Context, repo GitHubRepo, opts GitHubOptions) ([]
 		apiBase, url.PathEscape(repo.Owner), url.PathEscape(repo.Repo), url.PathEscape(ref))
 	var tree githubTreeResp
 	if err := fetchGitHubJSON(ctx, client, treeURL, token, repo, ref, &tree); err != nil {
-		return nil, 0, "", err
+		return nil, 0, "", nil, err
+	}
+
+	var notices []string
+	if tree.Truncated {
+		notices = append(notices, "GitHub API tree response was truncated (very large repository); some files may not have been scanned")
 	}
 
 	type candidate struct {
@@ -262,13 +209,15 @@ func CollectGitHub(ctx context.Context, repo GitHubRepo, opts GitHubOptions) ([]
 		return candidates[i].item.Path < candidates[j].item.Path
 	})
 
+	totalCandidates := len(candidates)
 	if len(candidates) > maxFiles {
 		skipped += len(candidates) - maxFiles
 		candidates = candidates[:maxFiles]
+		notices = append(notices, fmt.Sprintf("Remote GitHub API scan capped at %d of %d prioritized candidate files; use --remote-mode tarball (default) or set GITHUB_TOKEN", maxFiles, totalCandidates))
 	}
 
 	if len(candidates) == 0 {
-		return []model.FileEntry{}, skipped, ref, nil
+		return []model.FileEntry{}, skipped, ref, notices, nil
 	}
 
 	jobs := make(chan candidate, len(candidates))
@@ -350,14 +299,14 @@ func CollectGitHub(ctx context.Context, repo GitHubRepo, opts GitHubOptions) ([]
 
 	wg.Wait()
 	if firstErr != nil {
-		return nil, skipped, ref, firstErr
+		return nil, skipped, ref, notices, firstErr
 	}
 
 	sort.Slice(files, func(i, j int) bool {
 		return files[i].Path < files[j].Path
 	})
 
-	return files, skipped, ref, nil
+	return files, skipped, ref, notices, nil
 }
 
 func fetchGitHubJSON(ctx context.Context, client *http.Client, endpoint, token string, repo GitHubRepo, ref string, dest any) error {

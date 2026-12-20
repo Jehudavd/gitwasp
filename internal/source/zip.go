@@ -24,6 +24,9 @@ type ArchiveMeta struct {
 	EmbeddedGitPaths []string
 	HasZipSlip       bool
 	ZipSlipPaths     []string
+	RootDir          string
+	Truncated        bool
+	TruncateReason   string
 }
 
 // ZipMeta is kept as an alias for ArchiveMeta.
