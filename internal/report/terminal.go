@@ -37,7 +37,14 @@ func WriteTerminal(w io.Writer, res model.ScanResult, useColor bool) error {
 	fmt.Fprintf(w, "\n%s\n", paint(ansiBold, header))
 	fmt.Fprintf(w, "%s %s\n", paint(ansiDim, "Target :"), res.Target)
 	fmt.Fprintf(w, "%s %s\n", paint(ansiDim, "Mode   :"), res.Mode)
-	fmt.Fprintf(w, "%s %d scanned, %d skipped\n\n", paint(ansiDim, "Files  :"), res.FilesScanned, res.FilesSkipped)
+	fmt.Fprintf(w, "%s %d scanned, %d skipped\n", paint(ansiDim, "Files  :"), res.FilesScanned, res.FilesSkipped)
+	if res.SuppressedCount > 0 {
+		fmt.Fprintf(w, "%s %d finding(s) ignored by policy\n", paint(ansiDim, "Ignored:"), res.SuppressedCount)
+	}
+	for _, notice := range res.Notices {
+		fmt.Fprintf(w, "%s %s\n", paint(ansiYellow, "Note   :"), notice)
+	}
+	fmt.Fprintln(w)
 
 	if len(res.Findings) == 0 {
 		fmt.Fprintln(w, paint(ansiGreen, "No workspace traps, AI hooks, or obfuscated payloads detected."))
@@ -83,13 +90,20 @@ func WriteTerminalSummary(w io.Writer, res model.ScanResult, useColor bool) erro
 		return code + text + ansiReset
 	}
 
-	fmt.Fprintf(w, "\n%s %s %s (%d scanned, %d skipped)\n",
+	fmt.Fprintf(w, "\n%s %s %s (%d scanned, %d skipped",
 		paint(ansiBold, "gitwasp"),
 		paint(ansiDim, "·"),
 		res.Target,
 		res.FilesScanned,
 		res.FilesSkipped,
 	)
+	if res.SuppressedCount > 0 {
+		fmt.Fprintf(w, ", %d ignored", res.SuppressedCount)
+	}
+	fmt.Fprintln(w, ")")
+	for _, notice := range res.Notices {
+		fmt.Fprintf(w, "%s %s\n", paint(ansiYellow, "Note:"), notice)
+	}
 
 	if len(res.Findings) == 0 {
 		fmt.Fprintln(w, paint(ansiGreen, "No workspace traps, AI hooks, or obfuscated payloads detected."))

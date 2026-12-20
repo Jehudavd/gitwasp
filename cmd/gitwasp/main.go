@@ -11,6 +11,7 @@ import (
 	"runtime/debug"
 	"strings"
 
+	"github.com/Jehudavd/gitwasp/internal/config"
 	"github.com/Jehudavd/gitwasp/internal/gitclone"
 	"github.com/Jehudavd/gitwasp/internal/model"
 	"github.com/Jehudavd/gitwasp/internal/report"
@@ -62,6 +63,22 @@ func formatVersionFrom(ver, rev, built string, bi *debug.BuildInfo) string {
 	return fmt.Sprintf("gitwasp %s (commit: %s, built: %s)", ver, rev, built)
 }
 
+type stringListFlag []string
+
+func (s *stringListFlag) String() string {
+	return strings.Join(*s, ",")
+}
+
+func (s *stringListFlag) Set(val string) error {
+	for _, part := range strings.Split(val, ",") {
+		trimmed := strings.TrimSpace(part)
+		if trimmed != "" {
+			*s = append(*s, trimmed)
+		}
+	}
+	return nil
+}
+
 type cliDeps struct {
 	apiBaseURL  string
 	httpClient  *http.Client
@@ -110,35 +127,58 @@ func runWithDeps(args []string, stdout, stderr io.Writer, deps cliDeps) int {
 	}
 }
 
-var scanValueFlags = map[string]bool{
-	"ref":   true,
-	"token": true,
+var commonPolicyValueFlags = map[string]bool{
+	"ref":         true,
+	"token":       true,
+	"config":      true,
+	"ignore-rule": true,
+	"ignore-path": true,
+	"fail-on":     true,
+	"remote-mode": true,
 }
 
-var cloneValueFlags = map[string]bool{
-	"ref":   true,
-	"token": true,
+func resolvePolicy(configPath string, ignoreRules, ignorePaths []string, failOn, remoteMode string) (config.Config, error) {
+	var base config.Config
+	if strings.TrimSpace(configPath) != "" {
+		loaded, err := config.Load(configPath)
+		if err != nil {
+			return config.Config{}, err
+		}
+		base = loaded
+	}
+	return config.Merge(base, ignoreRules, ignorePaths, failOn, remoteMode)
 }
 
 func runScan(args []string, stdout, stderr io.Writer, deps cliDeps) int {
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
+	var ignoreRules stringListFlag
+	var ignorePaths stringListFlag
+
 	jsonOut := fs.Bool("json", false, "output scan result as JSON")
 	sarifOut := fs.Bool("sarif", false, "output scan result as SARIF 2.1.0 JSON")
 	summaryOut := fs.Bool("summary", false, "output compact one-line-per-finding summary")
 	noColor := fs.Bool("no-color", false, "disable ANSI terminal colors")
 	refFlag := fs.String("ref", "", "branch, tag, or commit SHA for remote scans")
-	tokenFlag := fs.String("token", "", "GitHub token (defaults to GITHUB_TOKEN / GH_TOKEN)")
+	tokenFlag := fs.String("token", "", "forge API token (defaults to GITHUB_TOKEN / GITLAB_TOKEN / CODEBERG_TOKEN)")
+	configFlag := fs.String("config", "", "explicit path to .gitwasp.json policy file (never auto-loaded from target)")
+	fs.Var(&ignoreRules, "ignore-rule", "rule ID to suppress (repeatable or comma-separated)")
+	fs.Var(&ignorePaths, "ignore-path", "glob path pattern to suppress (repeatable or comma-separated)")
+	failOnFlag := fs.String("fail-on", "", "minimum severity to exit non-zero (critical, high, medium, low, none)")
+	remoteModeFlag := fs.String("remote-mode", "", "remote scan mode: tarball (default) or api (GitHub only)")
+
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: gitwasp scan [--json | --sarif | --summary] [--no-color] [--ref <ref>] [--token <token>] <local-path | archive.zip/.tar.gz | github-url | owner/repo>")
+		fmt.Fprintln(stderr, "Usage: gitwasp scan [flags] <local-path | archive.zip/.tar.gz | repo-url | owner/repo>")
+		fmt.Fprintln(stderr, "Supported remotes: github.com, gitlab.com, codeberg.org")
 		fmt.Fprintln(stderr, "Examples:")
 		fmt.Fprintln(stderr, "  gitwasp scan cli/cli")
+		fmt.Fprintln(stderr, "  gitwasp scan https://gitlab.com/group/repo")
 		fmt.Fprintln(stderr, "  gitwasp scan ./coding-test.zip")
-		fmt.Fprintln(stderr, "  gitwasp scan --summary .")
+		fmt.Fprintln(stderr, "  gitwasp scan --summary --fail-on high .")
 	}
 
-	if err := fs.Parse(reorderFlags(args, scanValueFlags)); err != nil {
+	if err := fs.Parse(reorderFlags(args, commonPolicyValueFlags)); err != nil {
 		return 1
 	}
 
@@ -156,11 +196,15 @@ func runScan(args []string, stdout, stderr io.Writer, deps cliDeps) int {
 		return 1
 	}
 
+	cfg, err := resolvePolicy(*configFlag, ignoreRules, ignorePaths, *failOnFlag, *remoteModeFlag)
+	if err != nil {
+		fmt.Fprintf(stderr, "gitwasp: %v\n", err)
+		return 1
+	}
+
 	target := fs.Arg(0)
 
-	var (
-		res model.ScanResult
-	)
+	var res model.ScanResult
 
 	if info, statErr := os.Stat(target); statErr == nil {
 		if !info.IsDir() && source.IsZipFile(target) {
@@ -171,6 +215,9 @@ func runScan(args []string, stdout, stderr io.Writer, deps cliDeps) int {
 			}
 			extra := buildArchiveFindings(meta)
 			res = scanner.ScanWithExtraFindings(target, "zip archive (zero-extraction)", files, skipped, extra)
+			if meta.Truncated && meta.TruncateReason != "" {
+				res.Notices = append(res.Notices, "Archive scan truncated: "+meta.TruncateReason)
+			}
 		} else if !info.IsDir() && source.IsTarArchive(target) {
 			files, skipped, meta, err := source.CollectTar(target)
 			if err != nil {
@@ -179,6 +226,9 @@ func runScan(args []string, stdout, stderr io.Writer, deps cliDeps) int {
 			}
 			extra := buildArchiveFindings(meta)
 			res = scanner.ScanWithExtraFindings(target, "tar archive (zero-extraction)", files, skipped, extra)
+			if meta.Truncated && meta.TruncateReason != "" {
+				res.Notices = append(res.Notices, "Archive scan truncated: "+meta.TruncateReason)
+			}
 		} else {
 			files, skipped, err := source.CollectLocal(target)
 			if err != nil {
@@ -188,23 +238,25 @@ func runScan(args []string, stdout, stderr io.Writer, deps cliDeps) int {
 			res = scanner.Scan(target, "local (zero-execution)", files, skipped)
 		}
 	} else if source.LooksLikeRemoteTarget(target) {
-		repo, err := source.ParseGitHubTarget(target)
+		repo, err := source.ParseRemoteTarget(target)
 		if err != nil {
 			fmt.Fprintf(stderr, "gitwasp: %v\n", err)
 			return 1
 		}
-		files, skipped, resolvedRef, err := source.CollectGitHub(context.Background(), repo, source.GitHubOptions{
+		remoteRes, err := source.CollectRemote(context.Background(), repo, source.RemoteOptions{
 			APIBaseURL: deps.apiBaseURL,
 			Token:      *tokenFlag,
 			Ref:        *refFlag,
 			HTTPClient: deps.httpClient,
+			Mode:       cfg.RemoteMode,
 		})
 		if err != nil {
 			fmt.Fprintf(stderr, "gitwasp: %v\n", err)
 			return 1
 		}
-		mode := fmt.Sprintf("remote GitHub API (zero local write, ref: %s)", resolvedRef)
-		res = scanner.Scan(repo.CloneURL, mode, files, skipped)
+		extra := buildArchiveFindings(remoteRes.Archive)
+		res = scanner.ScanWithExtraFindings(repo.CloneURL, remoteRes.Mode, remoteRes.Files, remoteRes.Skipped, extra)
+		res.Notices = append(res.Notices, remoteRes.Notices...)
 	} else {
 		files, skipped, err := source.CollectLocal(target)
 		if err != nil {
@@ -214,12 +266,15 @@ func runScan(args []string, stdout, stderr io.Writer, deps cliDeps) int {
 		res = scanner.Scan(target, "local (zero-execution)", files, skipped)
 	}
 
+	res = config.Apply(res, cfg)
+	exitCode := config.ExitCodeForPolicy(res, cfg.FailOn)
+
 	if *jsonOut {
 		if err := report.WriteJSON(stdout, res); err != nil {
 			fmt.Fprintf(stderr, "gitwasp: writing JSON report: %v\n", err)
 			return 1
 		}
-		return model.ExitCode(res.Verdict)
+		return exitCode
 	}
 
 	if *sarifOut {
@@ -227,7 +282,7 @@ func runScan(args []string, stdout, stderr io.Writer, deps cliDeps) int {
 			fmt.Fprintf(stderr, "gitwasp: writing SARIF report: %v\n", err)
 			return 1
 		}
-		return model.ExitCode(res.Verdict)
+		return exitCode
 	}
 
 	useColor := !*noColor && os.Getenv("NO_COLOR") == "" && isInteractiveWriter(stdout)
@@ -236,35 +291,50 @@ func runScan(args []string, stdout, stderr io.Writer, deps cliDeps) int {
 			fmt.Fprintf(stderr, "gitwasp: writing summary: %v\n", err)
 			return 1
 		}
-		return model.ExitCode(res.Verdict)
+		return exitCode
 	}
 	if err := report.WriteTerminal(stdout, res, useColor); err != nil {
 		fmt.Fprintf(stderr, "gitwasp: writing report: %v\n", err)
 		return 1
 	}
 
-	return model.ExitCode(res.Verdict)
+	return exitCode
 }
 
 func runCloneCmd(args []string, stdout, stderr io.Writer, deps cliDeps) int {
 	fs := flag.NewFlagSet("clone", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
+	var ignoreRules stringListFlag
+	var ignorePaths stringListFlag
+
 	refFlag := fs.String("ref", "", "branch, tag, or commit SHA to scan before cloning")
 	yesFlag := fs.Bool("yes", false, "proceed automatically on WARN verdict without prompting")
 	forceFlag := fs.Bool("force", false, "proceed even on DANGER verdict (unsafe)")
 	noColor := fs.Bool("no-color", false, "disable ANSI terminal colors")
-	tokenFlag := fs.String("token", "", "GitHub token (defaults to GITHUB_TOKEN / GH_TOKEN)")
+	tokenFlag := fs.String("token", "", "forge API token (defaults to GITHUB_TOKEN / GITLAB_TOKEN / CODEBERG_TOKEN)")
+	configFlag := fs.String("config", "", "explicit path to .gitwasp.json policy file (never auto-loaded from target)")
+	fs.Var(&ignoreRules, "ignore-rule", "rule ID to suppress (repeatable or comma-separated)")
+	fs.Var(&ignorePaths, "ignore-path", "glob path pattern to suppress (repeatable or comma-separated)")
+	failOnFlag := fs.String("fail-on", "", "minimum severity to block/prompt (critical, high, medium, low, none)")
+	remoteModeFlag := fs.String("remote-mode", "", "remote scan mode: tarball (default) or api (GitHub only)")
+
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: gitwasp clone [--ref <ref>] [--yes] [--force] [--no-color] [--token <token>] <github-url | owner/repo> [dest-dir]")
+		fmt.Fprintln(stderr, "Usage: gitwasp clone [flags] <repo-url | owner/repo> [dest-dir]")
 	}
 
-	if err := fs.Parse(reorderFlags(args, cloneValueFlags)); err != nil {
+	if err := fs.Parse(reorderFlags(args, commonPolicyValueFlags)); err != nil {
 		return 1
 	}
 
 	if fs.NArg() < 1 || fs.NArg() > 2 {
 		fs.Usage()
+		return 1
+	}
+
+	cfg, err := resolvePolicy(*configFlag, ignoreRules, ignorePaths, *failOnFlag, *remoteModeFlag)
+	if err != nil {
+		fmt.Fprintf(stderr, "gitwasp: %v\n", err)
 		return 1
 	}
 
@@ -274,7 +344,7 @@ func runCloneCmd(args []string, stdout, stderr io.Writer, deps cliDeps) int {
 		destDir = fs.Arg(1)
 	}
 
-	repo, err := source.ParseGitHubTarget(target)
+	repo, err := source.ParseRemoteTarget(target)
 	if err != nil {
 		fmt.Fprintf(stderr, "gitwasp: %v\n", err)
 		return 1
@@ -291,19 +361,22 @@ func runCloneCmd(args []string, stdout, stderr io.Writer, deps cliDeps) int {
 		}
 	}
 
-	files, skipped, resolvedRef, err := source.CollectGitHub(ctx, repo, source.GitHubOptions{
+	remoteRes, err := source.CollectRemote(ctx, repo, source.RemoteOptions{
 		APIBaseURL: deps.apiBaseURL,
 		Token:      *tokenFlag,
 		Ref:        *refFlag,
 		HTTPClient: deps.httpClient,
+		Mode:       cfg.RemoteMode,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "gitwasp: %v\n", err)
 		return 1
 	}
 
-	mode := fmt.Sprintf("remote GitHub API (zero local write, ref: %s)", resolvedRef)
-	res := scanner.Scan(repo.CloneURL, mode, files, skipped)
+	extra := buildArchiveFindings(remoteRes.Archive)
+	res := scanner.ScanWithExtraFindings(repo.CloneURL, remoteRes.Mode, remoteRes.Files, remoteRes.Skipped, extra)
+	res.Notices = append(res.Notices, remoteRes.Notices...)
+	res = config.Apply(res, cfg)
 
 	useColor := !*noColor && os.Getenv("NO_COLOR") == "" && isInteractiveWriter(stdout)
 	if err := report.WriteTerminal(stdout, res, useColor); err != nil {
@@ -311,14 +384,15 @@ func runCloneCmd(args []string, stdout, stderr io.Writer, deps cliDeps) int {
 		return 1
 	}
 
-	switch res.Verdict {
-	case model.VerdictDanger:
+	policyCode := config.ExitCodeForPolicy(res, cfg.FailOn)
+	switch policyCode {
+	case 2:
 		if !*forceFlag {
 			fmt.Fprintln(stderr, "gitwasp: clone blocked due to DANGER verdict (re-run with --force to override)")
-			return model.ExitCode(model.VerdictDanger)
+			return 2
 		}
 		fmt.Fprintln(stderr, "gitwasp: warning: proceeding with clone due to --force despite DANGER findings")
-	case model.VerdictWarn:
+	case 1:
 		if !*yesFlag && !*forceFlag {
 			fmt.Fprint(stderr, "Proceed with git clone despite warnings? [y/N]: ")
 			if !readConfirmation(deps.stdin) {
@@ -429,19 +503,31 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "gitwasp - Pre-clone, pre-extract, and pre-open security inspector for untrusted Git repos and archives")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Usage:")
-	fmt.Fprintln(w, "  gitwasp scan [--json | --sarif | --summary] [--no-color] [--ref <ref>] [--token <token>] <local-path | archive.zip/.tar.gz | github-url | owner/repo>")
-	fmt.Fprintln(w, "  gitwasp clone [--ref <ref>] [--yes] [--force] [--no-color] [--token <token>] <github-url | owner/repo> [dest-dir]")
+	fmt.Fprintln(w, "  gitwasp scan [flags] <local-path | archive.zip/.tar.gz | repo-url | owner/repo>")
+	fmt.Fprintln(w, "  gitwasp clone [flags] <repo-url | owner/repo> [dest-dir]")
 	fmt.Fprintln(w, "  gitwasp version")
 	fmt.Fprintln(w, "  gitwasp help")
 	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Key Flags:")
+	fmt.Fprintln(w, "  --summary | --json | --sarif  Output format")
+	fmt.Fprintln(w, "  --config <path>               Explicit .gitwasp.json policy (never auto-loaded from target)")
+	fmt.Fprintln(w, "  --ignore-rule <ID>            Suppress rule ID (repeatable or comma-separated)")
+	fmt.Fprintln(w, "  --ignore-path <glob>          Suppress matching file path glob (repeatable or comma-separated)")
+	fmt.Fprintln(w, "  --fail-on <level>             Exit non-zero threshold: critical, high, medium, low, none")
+	fmt.Fprintln(w, "  --remote-mode <mode>          Remote scan mode: tarball (default) or api (GitHub only)")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Supported Remotes:")
+	fmt.Fprintln(w, "  github.com (owner/repo or URL), gitlab.com, codeberg.org")
+	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Examples:")
 	fmt.Fprintln(w, "  gitwasp scan cli/cli")
+	fmt.Fprintln(w, "  gitwasp scan https://gitlab.com/group/repo")
 	fmt.Fprintln(w, "  gitwasp scan ./coding-test.zip")
-	fmt.Fprintln(w, "  gitwasp scan --summary ./untrusted-repo")
+	fmt.Fprintln(w, "  gitwasp scan --summary --fail-on high ./untrusted-repo")
 	fmt.Fprintln(w, "  gitwasp clone owner/repo")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Exit Codes:")
-	fmt.Fprintln(w, "  0  SAFE   - No findings")
+	fmt.Fprintln(w, "  0  SAFE   - No findings (or below --fail-on threshold)")
 	fmt.Fprintln(w, "  1  WARN   - Medium/Low findings, aborted clone, or CLI error")
 	fmt.Fprintln(w, "  2  DANGER - Critical/High findings detected")
 }

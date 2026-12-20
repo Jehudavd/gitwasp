@@ -113,11 +113,13 @@ type Counts struct {
 
 // ScanResult holds the complete output of a gitwasp scan.
 type ScanResult struct {
-	Target       string    `json:"target"`
-	Mode         string    `json:"mode"`
-	FilesScanned int       `json:"files_scanned"`
-	FilesSkipped int       `json:"files_skipped"`
-	Findings     []Finding `json:"findings"`
-	Verdict      Verdict   `json:"verdict"`
-	Counts       Counts    `json:"counts"`
+	Target          string    `json:"target"`
+	Mode            string    `json:"mode"`
+	FilesScanned    int       `json:"files_scanned"`
+	FilesSkipped    int       `json:"files_skipped"`
+	SuppressedCount int       `json:"suppressed_count,omitempty"`
+	Notices         []string  `json:"notices,omitempty"`
+	Findings        []Finding `json:"findings"`
+	Verdict         Verdict   `json:"verdict"`
+	Counts          Counts    `json:"counts"`
 }

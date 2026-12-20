@@ -1,0 +1,211 @@
+name: gitwasp Security Scan
+description: Pre-clone, pre-extract, and pre-open static security inspector for untrusted Git repositories and archives (zero-dependency Go CLI).
+author: Jehudavd
+
+branding:
+  icon: shield
+  color: orange
+
+inputs:
+  target:
+    description: Local directory, archive (.zip/.tar.gz), or remote repository (github.com, gitlab.com, codeberg.org) to scan
+    required: false
+    default: "."
+  version:
+    description: gitwasp release tag to download (e.g. v0.6.0)
+    required: false
+    default: "v0.6.0"
+  fail-on:
+    description: Minimum severity to fail the action (critical, high, medium, low, none)
+    required: false
+    default: "high"
+  config:
+    description: Explicit path to a .gitwasp.json policy file (never auto-loaded from the scanned target)
+    required: false
+    default: ""
+  ignore-rules:
+    description: Comma-separated rule IDs to suppress (e.g. PKG-001,CI-003)
+    required: false
+    default: ""
+  ignore-paths:
+    description: Comma-separated path glob patterns to suppress (e.g. testdata/**,docs/*.md)
+    required: false
+    default: ""
+  remote-mode:
+    description: Remote scan mode (tarball or api)
+    required: false
+    default: "tarball"
+  sarif-file:
+    description: Optional path to write an OASIS SARIF 2.1.0 report (defaults to gitwasp.sarif when upload-sarif is true)
+    required: false
+    default: ""
+  upload-sarif:
+    description: Upload the generated SARIF report to GitHub Code Scanning (requires security-events write permission)
+    required: false
+    default: "false"
+  token:
+    description: Optional GitHub, GitLab, or Codeberg API token for private/rate-limited remote scans
+    required: false
+    default: ""
+
+outputs:
+  verdict:
+    description: Overall scan verdict (SAFE, WARN, or DANGER)
+    value: ${{ steps.scan.outputs.verdict }}
+  exit-code:
+    description: Raw gitwasp exit code honoring fail-on (0, 1, or 2)
+    value: ${{ steps.scan.outputs.exit-code }}
+  sarif-file:
+    description: Path to generated SARIF report (empty if SARIF output was not requested)
+    value: ${{ steps.scan.outputs.sarif-file }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install verified gitwasp binary
+      id: install
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+
+        VER="${INPUT_VERSION#v}"
+        TAG="v${VER}"
+
+        case "${RUNNER_OS}" in
+          Linux)  OS="linux"; EXT="tar.gz"; BIN="gitwasp" ;;
+          macOS)  OS="darwin"; EXT="tar.gz"; BIN="gitwasp" ;;
+          Windows) OS="windows"; EXT="zip"; BIN="gitwasp.exe" ;;
+          *) echo "Unsupported runner OS: ${RUNNER_OS}" >&2; exit 1 ;;
+        esac
+
+        case "${RUNNER_ARCH}" in
+          X64)   ARCH="amd64" ;;
+          ARM64) ARCH="arm64" ;;
+          *) echo "Unsupported runner architecture: ${RUNNER_ARCH}" >&2; exit 1 ;;
+        esac
+
+        ASSET="gitwasp_${VER}_${OS}_${ARCH}.${EXT}"
+        BASE_URL="https://github.com/Jehudavd/gitwasp/releases/download/${TAG}"
+        TMPDIR_BIN="${RUNNER_TEMP}/gitwasp-${TAG}"
+        rm -rf "${TMPDIR_BIN}"
+        mkdir -p "${TMPDIR_BIN}"
+
+        curl -fsSL --retry 3 "${BASE_URL}/checksums.txt" -o "${TMPDIR_BIN}/checksums.txt"
+        curl -fsSL --retry 3 "${BASE_URL}/${ASSET}" -o "${TMPDIR_BIN}/${ASSET}"
+
+        EXPECTED=$(awk -v f="${ASSET}" '$2 == f { print $1 }' "${TMPDIR_BIN}/checksums.txt")
+        if [ -z "${EXPECTED}" ]; then
+          echo "Checksum entry not found for ${ASSET}" >&2
+          exit 1
+        fi
+
+        if command -v sha256sum >/dev/null 2>&1; then
+          ACTUAL=$(sha256sum "${TMPDIR_BIN}/${ASSET}" | awk '{ print $1 }')
+        else
+          ACTUAL=$(shasum -a 256 "${TMPDIR_BIN}/${ASSET}" | awk '{ print $1 }')
+        fi
+
+        if [ "${EXPECTED}" != "${ACTUAL}" ]; then
+          echo "SHA-256 verification failed for ${ASSET}: expected ${EXPECTED}, got ${ACTUAL}" >&2
+          exit 1
+        fi
+
+        if [ "${EXT}" = "zip" ]; then
+          unzip -q "${TMPDIR_BIN}/${ASSET}" -d "${TMPDIR_BIN}"
+        else
+          tar -xzf "${TMPDIR_BIN}/${ASSET}" -C "${TMPDIR_BIN}"
+        fi
+
+        chmod +x "${TMPDIR_BIN}/${BIN}" || true
+        echo "bin-path=${TMPDIR_BIN}/${BIN}" >> "${GITHUB_OUTPUT}"
+
+    - name: Run gitwasp scan
+      id: scan
+      shell: bash
+      env:
+        BIN_PATH: ${{ steps.install.outputs.bin-path }}
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_IGNORE_RULES: ${{ inputs.ignore-rules }}
+        INPUT_IGNORE_PATHS: ${{ inputs.ignore-paths }}
+        INPUT_REMOTE_MODE: ${{ inputs.remote-mode }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_UPLOAD_SARIF: ${{ inputs.upload-sarif }}
+        INPUT_TOKEN: ${{ inputs.token }}
+      run: |
+        set -euo pipefail
+
+        COMMON_ARGS=()
+        if [ -n "${INPUT_FAIL_ON}" ]; then
+          COMMON_ARGS+=(--fail-on "${INPUT_FAIL_ON}")
+        fi
+        if [ -n "${INPUT_CONFIG}" ]; then
+          COMMON_ARGS+=(--config "${INPUT_CONFIG}")
+        fi
+        if [ -n "${INPUT_IGNORE_RULES}" ]; then
+          COMMON_ARGS+=(--ignore-rule "${INPUT_IGNORE_RULES}")
+        fi
+        if [ -n "${INPUT_IGNORE_PATHS}" ]; then
+          COMMON_ARGS+=(--ignore-path "${INPUT_IGNORE_PATHS}")
+        fi
+        if [ -n "${INPUT_REMOTE_MODE}" ]; then
+          COMMON_ARGS+=(--remote-mode "${INPUT_REMOTE_MODE}")
+        fi
+        if [ -n "${INPUT_TOKEN}" ]; then
+          COMMON_ARGS+=(--token "${INPUT_TOKEN}")
+        fi
+
+        SARIF_OUT="${INPUT_SARIF_FILE}"
+        if [ -z "${SARIF_OUT}" ] && [ "${INPUT_UPLOAD_SARIF}" = "true" ]; then
+          SARIF_OUT="${RUNNER_TEMP}/gitwasp.sarif"
+        fi
+
+        SUMMARY_FILE="${RUNNER_TEMP}/gitwasp-summary.txt"
+        set +e
+        "${BIN_PATH}" scan --summary --no-color "${COMMON_ARGS[@]}" "${INPUT_TARGET}" | tee "${SUMMARY_FILE}"
+        SCAN_EXIT=${PIPESTATUS[0]}
+        set -e
+
+        VERDICT=$(grep -oE 'VERDICT: (SAFE|WARN|DANGER)' "${SUMMARY_FILE}" | head -n 1 | awk '{ print $2 }' || true)
+        if [ -z "${VERDICT}" ]; then
+          if [ "${SCAN_EXIT}" -ne 0 ]; then
+            echo "gitwasp scan failed before producing a verdict (exit ${SCAN_EXIT})" >&2
+            exit "${SCAN_EXIT}"
+          fi
+          VERDICT="UNKNOWN"
+        fi
+
+        if [ -n "${SARIF_OUT}" ]; then
+          set +e
+          "${BIN_PATH}" scan --sarif "${COMMON_ARGS[@]}" "${INPUT_TARGET}" > "${SARIF_OUT}"
+          SARIF_EXIT=$?
+          set -e
+          if [ "${SARIF_EXIT}" -eq 1 ] && [ ! -s "${SARIF_OUT}" ]; then
+            echo "Failed to generate SARIF output at ${SARIF_OUT}" >&2
+            exit 1
+          fi
+        fi
+
+        echo "verdict=${VERDICT}" >> "${GITHUB_OUTPUT}"
+        echo "exit-code=${SCAN_EXIT}" >> "${GITHUB_OUTPUT}"
+        echo "sarif-file=${SARIF_OUT}" >> "${GITHUB_OUTPUT}"
+
+    - name: Upload SARIF to GitHub Code Scanning
+      if: inputs.upload-sarif == 'true' && steps.scan.outputs.sarif-file != ''
+      uses: github/codeql-action/upload-sarif@v4
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif-file }}
+        category: gitwasp
+
+    - name: Enforce gitwasp verdict
+      shell: bash
+      env:
+        SCAN_EXIT: ${{ steps.scan.outputs.exit-code }}
+      run: |
+        set -euo pipefail
+        if [ "${SCAN_EXIT}" -ne 0 ]; then
+          exit "${SCAN_EXIT}"
+        fi
