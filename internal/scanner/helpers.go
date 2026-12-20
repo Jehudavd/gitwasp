@@ -22,7 +22,7 @@ var (
 	reBase64Dec = regexp.MustCompile(`(?i)\bbase64\s+(?:-d|--decode)\b`)
 	rePyInline  = regexp.MustCompile(`(?i)\bpython[23]?\b[^\r\n]*\s-c\s[^\r\n]*(?:\bexec\s*\(|\b__import__\s*\(|\beval\s*\(|\bb64decode\b)`)
 
-	reDisguisedAsset = regexp.MustCompile(`(?i)\b(?:node|python[23]?|sh|bash|zsh|powershell(?:\.exe)?|pwsh)\b[^\r\n]*\.(?:woff2?|ttf|otf|png|jpe?g|gif|svg|ico|pdf)\b`)
+	reDisguisedAsset = regexp.MustCompile(`(?i)\b(?:node|python[23]?|sh|bash|zsh|powershell(?:\.exe)?|pwsh)(?:\s+-[A-Za-z0-9-]+)*\s+["']?[^\s"'` + "`" + `;|&(),{}]{1,200}\.(?:woff2?|ttf|otf|png|jpe?g|gif|svg|ico|pdf)["']?(?:\s|$|["';&|)])`)
 
 	reRawIPURL = regexp.MustCompile(`(?i)https?://(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?::\d+)?`)
 

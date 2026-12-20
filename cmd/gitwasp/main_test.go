@@ -460,3 +460,45 @@ func TestRunPolicyFlagsAndNoTargetAutoLoad(t *testing.T) {
 		t.Fatalf("unexpected suppressed JSON result: %+v", res)
 	}
 }
+
+func TestRunRulesExplainAndHTMLReport(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	if code := run([]string{"rules"}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "Total: 33 rules") {
+		t.Fatalf("rules failed: code=%d out=%s err=%s", code, stdout.String(), stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"rules", "--family", "CI", "--json"}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), `"CI-001"`) {
+		t.Fatalf("rules --family CI --json failed: code=%d out=%s err=%s", code, stdout.String(), stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"explain", "ai-003"}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "Remediation") {
+		t.Fatalf("explain ai-003 failed: code=%d out=%s err=%s", code, stdout.String(), stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"explain", "NOPE-999"}, &stdout, &stderr); code != 1 {
+		t.Fatalf("expected exit 1 for unknown rule, got %d", code)
+	}
+
+	malDir := filepath.Join("..", "..", "testdata", "malicious-repo")
+	htmlPath := filepath.Join(t.TempDir(), "report.html")
+	stdout.Reset()
+	stderr.Reset()
+	code := run([]string{"scan", "--html", htmlPath, "--summary", "--no-color", malDir}, &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("expected exit 2 with --html on malicious-repo, got %d; err=%s", code, stderr.String())
+	}
+	htmlBytes, err := os.ReadFile(htmlPath)
+	if err != nil {
+		t.Fatalf("expected HTML report at %s: %v", htmlPath, err)
+	}
+	if !strings.Contains(string(htmlBytes), "VERDICT: DANGER") || !strings.Contains(string(htmlBytes), "Remediation") {
+		t.Fatalf("unexpected HTML report contents")
+	}
+}

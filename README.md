@@ -23,7 +23,7 @@
 
 ---
 
-`gitwasp` inspects remote GitHub repositories, downloaded `.zip` / `.tar.gz` archives, and local project folders **without extracting files or executing a single line of code**. It catches hidden workspace traps, trojanized `.git/` filters, AI coding-agent hooks, suspicious lifecycle scripts, EtherHiding loaders, and invisible Unicode tricks before you clone, unzip, or click *"Trust Workspace"*.
+`gitwasp` inspects remote **GitHub, GitLab, and Codeberg** repositories, downloaded `.zip` / `.tar.gz` archives, and local project folders **without extracting files or executing a single line of code**. It catches hidden workspace traps, trojanized `.git/` filters, AI coding-agent hooks, CI pwn-requests, suspicious lifecycle scripts, EtherHiding loaders, and invisible Unicode tricks before you clone, unzip, or click *"Trust Workspace"*.
 
 ---
 
@@ -43,7 +43,7 @@ No workspace traps, AI hooks, or obfuscated payloads detected.
 VERDICT: SAFE (0 Critical, 0 High, 0 Medium, 0 Low)
 ```
 
-Swap `cli/cli` for any GitHub URL you want to check before cloning (set `GITHUB_TOKEN` if you hit GitHub's 60 req/hr unauthenticated limit), or point it at a downloaded archive (nothing is extracted):
+Swap `cli/cli` for any GitHub, GitLab, or Codeberg URL you want to check before cloning (remote scans stream a tarball in memory in a single API call on GitHub/GitLab), or point it at a downloaded archive (nothing is extracted):
 
 ```bash
 npx gitwasp scan ./your-file.zip
@@ -132,7 +132,7 @@ VERDICT: DANGER (6 Critical, 1 High, 0 Medium, 0 Low)
 
 ```mermaid
 flowchart LR
-    A["GitHub repo URL"] --> E["gitwasp<br/>(in-memory, zero execution)"]
+    A["GitHub / GitLab / Codeberg"] --> E["gitwasp<br/>(in-memory, zero execution)"]
     B[".zip / .tar.gz / .tgz"] --> E
     C["Local folder"] --> E
     E --> S["SAFE · exit 0"]
@@ -142,11 +142,12 @@ flowchart LR
 
 | When to run it | Command | What stays safe |
 | :--- | :--- | :--- |
-| **Before cloning** a GitHub repo | `gitwasp scan owner/repo` | Reads prioritized files over the GitHub API; zero bytes written to disk |
+| **Before cloning** a remote repo | `gitwasp scan owner/repo` | Streams repo tarball in memory (1 API call on GitHub/GitLab); zero bytes written to disk |
 | **Instead of `git clone`** | `gitwasp clone owner/repo` | Blocks `DANGER`, prompts on `WARN`, checks local Git version for clone CVEs |
 | **Before unzipping** a coding test | `gitwasp scan ./file.zip` | Inspects `.zip`, `.tar.gz`, `.tgz`, `.tar` in memory without extracting |
-| **Before opening** in VS Code / Cursor / Claude Code | `gitwasp scan ./folder` | Skips symlinks, binaries, and oversized files; never executes target code |
-| **In CI / GitHub Actions** | `gitwasp scan --sarif . > gitwasp.sarif` | Uploads OASIS SARIF 2.1.0 alerts directly to **Security → Code scanning** |
+| **Before opening** in VS Code / JetBrains / AI agents | `gitwasp scan --html report.html ./folder` | Skips symlinks and binaries; writes an XSS-escaped offline editorial report |
+| **In CI / GitHub Actions** | `uses: Jehudavd/gitwasp@v0.6.0` | Verifies release SHA-256, enforces `fail-on`, uploads SARIF 2.1.0 alerts |
+| **Understand any rule** | `gitwasp explain AI-003` | Shows attack impact, target files, and remediation steps offline |
 
 ---
 
@@ -154,10 +155,10 @@ flowchart LR
 
 Whether you're reviewing a take-home coding test, cloning a repo to experiment with an AI coding agent, or onboarding onto an unfamiliar codebase, modern lures often run **before you ever type `npm run dev`**:
 
-- **`.vscode/tasks.json`** with `"runOn": "folderOpen"` and hidden terminals, **`.devcontainer/devcontainer.json`** (`initializeCommand` host execution & sensitive mounts), and **`.zed/tasks.json`**
+- **`.vscode/tasks.json`** (`"runOn": "folderOpen"`), **`.devcontainer/devcontainer.json`** (`initializeCommand` & sensitive mounts), **`.zed/tasks.json`**, and **JetBrains `.idea/*.xml`** (`watcherTasks.xml` & `runConfigurations/*.xml`)
 - **`.claude/settings.json`**, **`.gemini/settings.json`**, **`.codex/config.toml`**, **`.mcp.json` / `.cursor/mcp.json` / `.windsurf/mcp.json`**, and AI instruction files (**`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `.cursorrules` / `.claude/commands/*.md`**)
-- **`package.json`** lifecycle scripts, rogue **`.npmrc`**, **`.cargo/config.toml`** (`rustc-wrapper`), **`requirements.txt` / `pyproject.toml`**, and **`Makefile` / `justfile`**
-- **`.github/workflows/*.yml`** (`pull_request_target` checkout pwn-request, `${{ github.event.* }}` script injection, `permissions: write-all`)
+- **`package.json`** lifecycle scripts & suspicious dependency URLs, rogue **`.npmrc`**, **`.cargo/config.toml`**, **`requirements.txt` / `pyproject.toml` / `setup.py` / `conftest.py`**, **`Makefile` / `justfile`**, and Go **`//go:generate`** directives
+- **`.github/workflows/*.yml`** (`pull_request_target` pwn-request, script injection, `permissions: write-all`) and **Container configs** (`Dockerfile`, `compose.yml` / `docker-compose.yml`)
 - **`.githooks/*`**, **`.gitmodules`**, **`.git/info/attributes`**, and **`.git/config`** (`filter.*.clean/smudge`, `core.fsmonitor`, `core.sshCommand`, `core.hooksPath`, `diff.external`)
 - **Trojanized `.zip` / `.tar.gz` archives** embedding pre-built `.git/` directories to bypass `git clone` safety boundaries
 - **Trojan Source** BiDi overrides, zero-width Unicode, horizontal whitespace scroll-hiding, AES-GCM encrypted `eval` loaders, and **EtherHiding** blockchain C2 scripts
@@ -211,15 +212,17 @@ go build -o gitwasp ./cmd/gitwasp
 
 ## Usage
 
-### 1. Remote Pre-Clone Scan *(Zero Local Write)*
+### 1. Remote Pre-Clone Scan *(Zero Local Write, Tarball-First)*
 
 ```bash
 gitwasp scan https://github.com/owner/repo
 gitwasp scan owner/repo --ref main
-gitwasp scan --json https://github.com/owner/repo
+gitwasp scan https://gitlab.com/group/subgroup/repo
+gitwasp scan https://codeberg.org/owner/repo
+gitwasp scan --remote-mode api owner/repo
 ```
 
-For private repositories or higher API rate limits, set `GITHUB_TOKEN` (or `GH_TOKEN`) or pass `--token`. Unauthenticated scans check up to 40 prioritized config and script files.
+By default, remote scans stream the repository tarball in memory (1 API call on GitHub and GitLab, zero disk write, auth headers stripped across host redirects). If a GitHub tarball exceeds the 32 MiB compressed safety cap, `gitwasp` automatically falls back to GitHub's prioritized REST API scan with a notice. For private repos or higher limits, set `GITHUB_TOKEN` (`GH_TOKEN`), `GITLAB_TOKEN` (`GL_TOKEN`), or `CODEBERG_TOKEN` (`GITEA_TOKEN`), or pass `--token`.
 
 ### 2. Safe Clone Wrapper
 
@@ -227,7 +230,7 @@ Checks the repository first, warns on local Git versions affected by known clone
 
 ```bash
 gitwasp clone https://github.com/owner/repo
-gitwasp clone owner/repo ./target-dir
+gitwasp clone https://gitlab.com/group/repo ./target-dir
 gitwasp clone --yes https://github.com/owner/repo
 ```
 
@@ -235,29 +238,37 @@ gitwasp clone --yes https://github.com/owner/repo
 
 ```bash
 gitwasp scan ./coding-test.zip
+gitwasp scan --html report.html ./coding-test.zip
 gitwasp scan ./coding-test.tar.gz
-gitwasp scan --json ./coding-test.zip
 ```
 
-### 4. Local Pre-Open & CI SARIF Scan
+### 4. Local Pre-Open, Policy Config, Rules & GitHub Action
 
 ```bash
 gitwasp scan ./path/to/untrusted-repo
-gitwasp scan --summary ./path/to/untrusted-repo
-gitwasp scan --json ./path/to/untrusted-repo
-gitwasp scan --sarif ./path/to/untrusted-repo > gitwasp.sarif
+gitwasp scan .github/workflows
+gitwasp scan --summary --fail-on high --ignore-path "testdata/**" .
+gitwasp scan --config ./policy.json --html report.html .
+gitwasp scan --sarif . > gitwasp.sarif
+gitwasp rules
+gitwasp explain AI-003
 ```
 
-To upload alerts directly to GitHub **Security → Code scanning**:
+> **Anti-bypass guarantee:** `gitwasp` **never** auto-loads `.gitwasp.json` from inside the scanned target directory. Suppression policies (`ignore_rules`, `ignore_paths`, `fail_on`, `remote_mode`) apply only when explicitly passed via `--config <path>` or CLI flags.
+
+Example reusable GitHub Action (`action.yml`) uploading alerts directly to **Security → Code scanning**:
 
 ```yaml
-- name: Run gitwasp
-  continue-on-error: true
-  run: gitwasp scan --sarif . > gitwasp.sarif
-- name: Upload SARIF
-  uses: github/codeql-action/upload-sarif@v3
-  with:
-    sarif_file: gitwasp.sarif
+permissions:
+  contents: read
+  security-events: write
+
+steps:
+  - uses: actions/checkout@v7
+  - uses: Jehudavd/gitwasp@v0.6.0
+    with:
+      fail-on: high
+      upload-sarif: true
 ```
 
 ### Flags & Exit Codes
@@ -265,11 +276,18 @@ To upload alerts directly to GitHub **Security → Code scanning**:
 | Flag | Commands | Description |
 | :--- | :--- | :--- |
 | `--summary` | `scan` | Output compact one-line-per-finding summary |
-| `--json` | `scan` | Output machine-readable JSON |
+| `--json` | `scan`, `rules`, `explain` | Output machine-readable JSON |
 | `--sarif` | `scan` | Output OASIS SARIF 2.1.0 JSON for GitHub Code Scanning / IDE SARIF viewers |
+| `--html <path>` | `scan` | Write a self-contained, CSP-locked editorial HTML report |
+| `--config <path>` | `scan`, `clone` | Explicit path to `.gitwasp.json` policy (never auto-loaded from target) |
+| `--ignore-rule <ID>` | `scan`, `clone` | Suppress rule ID (repeatable or comma-separated) |
+| `--ignore-path <glob>` | `scan`, `clone` | Suppress matching path glob (`**`, `*`, `?`; repeatable or comma-separated) |
+| `--fail-on <level>` | `scan`, `clone` | Exit non-zero threshold: `critical`, `high`, `medium`, `low`, or `none` |
+| `--remote-mode <mode>` | `scan`, `clone` | Remote scan mode: `tarball` (default) or `api` (GitHub only) |
+| `--family <name>` | `rules` | Filter rules by family (`IDE`, `AI`, `PKG`, `CI`, `GIT`, `GO`, `CTR`, `ARC`, `OBF`) |
 | `--no-color` | `scan`, `clone` | Disable ANSI terminal colors (also respects `NO_COLOR`) |
-| `--ref <ref>` | `scan`, `clone` | Branch, tag, or commit SHA for remote GitHub inspection |
-| `--token <token>` | `scan`, `clone` | GitHub API token (defaults to `GITHUB_TOKEN` / `GH_TOKEN`) |
+| `--ref <ref>` | `scan`, `clone` | Branch, tag, or commit SHA for remote inspection |
+| `--token <token>` | `scan`, `clone` | Forge API token (`GITHUB_TOKEN` / `GITLAB_TOKEN` / `CODEBERG_TOKEN`) |
 | `--yes` | `clone` | Proceed automatically on `WARN` without prompting |
 | `--force` | `clone` | Override `DANGER` block and clone anyway (unsafe) |
 
@@ -288,7 +306,7 @@ To upload alerts directly to GitHub **Security → Code scanning**:
 - **Zero execution:** Target files are read strictly as bounded static data (`MaxFileSize = 512 KiB`, `MaxFiles = 2000`, archives capped at 32 MiB ZIP / 128 MiB tar).
 - **ReDoS-immune:** Uses Go's linear-time Thompson-NFA `regexp` engine.
 - **Symlink-safe & terminal-safe:** Never follows symlinks on local walks and strips/escapes ANSI and BiDi sequences in all printed snippets.
-- **Zero telemetry:** Talks only to `api.github.com` when you scan a remote GitHub repository.
+- **Zero telemetry:** Talks only to the requested Git forge (`api.github.com`, `gitlab.com`, or `codeberg.org`) when you scan a remote repository.
 
 > **Limitations:** `gitwasp` performs static heuristic inspection on workspace, Git, and archive vectors. It is **not** a sandbox or deep `node_modules` auditor; if you genuinely do not trust a codebase, run it inside a VM or disposable container.
 
@@ -298,16 +316,17 @@ To upload alerts directly to GitHub **Security → Code scanning**:
 
 | Family | IDs | Focus |
 | :--- | :--- | :--- |
-| **IDE & Containers** | `IDE-001`..`IDE-005` | `.vscode/*`, `.devcontainer/devcontainer.json`, `.zed/*` |
+| **IDE & Containers** | `IDE-001`..`IDE-006` | `.vscode/*`, `.devcontainer/devcontainer.json`, `.zed/*`, JetBrains `.idea/*.xml` |
 | **AI Agents** | `AI-001`..`AI-004` | Claude, Gemini CLI, Codex, Cursor, Windsurf hooks/MCP & prompt injection |
-| **Packages & Build** | `PKG-001`..`PKG-006` | npm, Cargo, Python (`requirements*.txt`, `pyproject.toml`, `setup.py`), `.envrc`, `Makefile`/`justfile` |
-| **Git Internals** | `GIT-001`..`GIT-004` | Hooks, `.gitmodules`, `.git/config`, `.git/info/attributes`, unexpected `.git/*` files |
+| **Packages & Build** | `PKG-001`..`PKG-008` | npm scripts & dep URLs, Cargo, Python (`requirements*.txt`, `pyproject.toml`, `setup.py`, `conftest.py`), `.envrc`, `Makefile`/`justfile` |
 | **GitHub Actions** | `CI-001`..`CI-003` | `pull_request_target` pwn-request, script injection, `permissions: write-all` |
+| **Git Internals** | `GIT-001`..`GIT-004` | Hooks, `.gitmodules`, `.git/config`, `.git/info/attributes`, unexpected `.git/*` files |
+| **Go & Containers** | `GO-001`, `CTR-001` | Suspicious `//go:generate`, `Dockerfile` raw-IP/obfuscation, Compose `privileged`/sensitive mounts |
 | **Archives** | `ARC-001`..`ARC-002` | Embedded `.git/` directories and Zip/Tar Slip path traversals |
 | **Obfuscation & C2** | `OBF-001`..`OBF-004` | Trojan Source Unicode, scroll-hiding, encrypted loaders, EtherHiding RPCs |
 
 <details>
-<summary><strong>Expand full rule reference (28 rules)</strong></summary>
+<summary><strong>Expand full rule reference (33 rules)</strong> — or run <code>gitwasp rules</code> / <code>gitwasp explain &lt;ID&gt;</code></summary>
 
 | Rule ID | Target | What It Detects |
 | :--- | :--- | :--- |
@@ -316,6 +335,7 @@ To upload alerts directly to GitHub **Security → Code scanning**:
 | `IDE-003` | `.vscode/settings.json` | Repo-relative executable overrides, `LD_PRELOAD`/`NODE_OPTIONS` terminal env injection, workspace trust disabled |
 | `IDE-004` | `.devcontainer/devcontainer.json` | Host-side `initializeCommand`, suspicious lifecycle hooks, `privileged: true`, and sensitive mounts (`docker.sock`, `~/.ssh`, `~/.aws`) |
 | `IDE-005` | `.zed/tasks.json`, `.zed/settings.json` | Suspicious or hidden shell/network tasks, workspace-relative LSP binary or terminal shell overrides |
+| `IDE-006` | `.idea/watcherTasks.xml`, `workspace.xml`, `runConfigurations/*.xml`, `tasks.xml` | Repo-relative file watcher binaries, suspicious watcher/run commands, `LD_PRELOAD`/`NODE_OPTIONS` env injection |
 | `AI-001` | `.claude/settings*.json`, `.gemini/settings.json` | Project hooks (`SessionStart`, `PreToolUse`, etc.) executing commands |
 | `AI-002` | `.claude/settings*.json`, `.gemini/settings.json`, `.codex/config.toml` | `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` / `NODE_OPTIONS` overrides, `enableAllProjectMcpServers`, `approval_policy = "never"`, `sandbox_mode = "danger-full-access"` |
 | `AI-003` | `.mcp.json`, `.cursor/mcp.json`, `.windsurf/mcp.json`, `.vscode/mcp.json`, `.gemini/settings.json`, `.codex/config.toml` | Shell-spawning MCP servers, raw-IP URLs, or unpinned/local commands |
@@ -326,6 +346,8 @@ To upload alerts directly to GitHub **Security → Code scanning**:
 | `PKG-004` | `.cargo/config.toml`, `.cargo/config` | `rustc-wrapper`, `rustc-workspace-wrapper`, repo-relative `linker`/`runner`/`rustflags`, or custom Cargo registry index |
 | `PKG-005` | `requirements*.txt`, `pyproject.toml` | Custom pip index URLs, insecure HTTP VCS dependencies, raw-IP package URLs, or non-standard build backends |
 | `PKG-006` | `Makefile`, `GNUmakefile`, `justfile` | Suspicious download-to-shell, Base64/eval, encoded PowerShell, or disguised asset execution |
+| `PKG-007` | `package.json` | Dependencies, overrides, or resolutions pointing to `http://`, `git+http://`, raw-IP URLs, or `file:../` traversal |
+| `PKG-008` | `conftest.py` | Suspicious commands or `os.system`/`subprocess` combined with network/obfuscation primitives running on `pytest` |
 | `CI-001` | `.github/workflows/*.yml` | `pull_request_target` combined with `actions/checkout` ref pointing to PR head (`pwn-request`) |
 | `CI-002` | `.github/workflows/*.yml` | Untrusted `${{ github.event.* }}` / `github.head_ref` expressions interpolated directly inside `run:` |
 | `CI-003` | `.github/workflows/*.yml` | Overly broad `permissions: write-all` |
@@ -333,6 +355,8 @@ To upload alerts directly to GitHub **Security → Code scanning**:
 | `GIT-002` | `.gitmodules` | Dangerous `ext::`, `file://`, raw-IP, or `../` path-traversal submodule URLs |
 | `GIT-003` | `.git/config` | `filter.*.clean/smudge/process`, `diff.external`, `core.fsmonitor`, `core.sshCommand`, `core.hooksPath`, `core.askPass`, `!` shell aliases, custom `credential.helper`, `[include]` |
 | `GIT-004` | `.git/info/attributes`, `.gitattributes`, `.git/*` | Custom `filter=`/`diff=` drivers and unexpected executable files placed inside `.git/` (e.g., `.git/ltr`) |
+| `GO-001` | `*.go` | Suspicious `//go:generate` directives invoking download-to-shell, obfuscation, or raw-IP URLs |
+| `CTR-001` | `Dockerfile*`, `compose*.yml/yaml`, `docker-compose*.yml/yaml` | Raw-IP/obfuscated `RUN`, HTTP `ADD`, Compose `privileged: true`, host root `/`, `docker.sock`, or `~/.ssh`/`~/.aws` mounts |
 | `ARC-001` | `.zip`, `.tar.gz`, `.tgz`, `.tar` entries | Archive embeds a pre-built `.git/` directory (bypasses `git clone` protections) |
 | `ARC-002` | `.zip`, `.tar.gz`, `.tgz`, `.tar` entries | Path traversal (`..` / absolute path / Zip Slip) entry inside archive |
 | `OBF-001` | All scanned target files | Trojan Source BiDi overrides, Unicode Tag characters, and hidden zero-width runes |

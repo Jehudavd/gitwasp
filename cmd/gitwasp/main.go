@@ -2,7 +2,9 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -19,7 +21,7 @@ import (
 	"github.com/Jehudavd/gitwasp/internal/source"
 )
 
-const defaultDevVersion = "v0.5.0-dev"
+const defaultDevVersion = "v0.6.0-dev"
 
 var (
 	version = defaultDevVersion
@@ -120,6 +122,10 @@ func runWithDeps(args []string, stdout, stderr io.Writer, deps cliDeps) int {
 		return runScan(args[1:], stdout, stderr, deps)
 	case "clone":
 		return runCloneCmd(args[1:], stdout, stderr, deps)
+	case "rules":
+		return runRulesCmd(args[1:], stdout, stderr)
+	case "explain":
+		return runExplainCmd(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "gitwasp: unknown command %q\n\n", args[0])
 		printUsage(stderr)
@@ -135,6 +141,8 @@ var commonPolicyValueFlags = map[string]bool{
 	"ignore-path": true,
 	"fail-on":     true,
 	"remote-mode": true,
+	"html":        true,
+	"family":      true,
 }
 
 func resolvePolicy(configPath string, ignoreRules, ignorePaths []string, failOn, remoteMode string) (config.Config, error) {
@@ -167,6 +175,7 @@ func runScan(args []string, stdout, stderr io.Writer, deps cliDeps) int {
 	fs.Var(&ignorePaths, "ignore-path", "glob path pattern to suppress (repeatable or comma-separated)")
 	failOnFlag := fs.String("fail-on", "", "minimum severity to exit non-zero (critical, high, medium, low, none)")
 	remoteModeFlag := fs.String("remote-mode", "", "remote scan mode: tarball (default) or api (GitHub only)")
+	htmlFlag := fs.String("html", "", "write a self-contained editorial HTML report to path")
 
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: gitwasp scan [flags] <local-path | archive.zip/.tar.gz | repo-url | owner/repo>")
@@ -268,6 +277,14 @@ func runScan(args []string, stdout, stderr io.Writer, deps cliDeps) int {
 
 	res = config.Apply(res, cfg)
 	exitCode := config.ExitCodeForPolicy(res, cfg.FailOn)
+
+	if strings.TrimSpace(*htmlFlag) != "" {
+		if err := writeHTMLReportFile(*htmlFlag, res, resolvedVersion()); err != nil {
+			fmt.Fprintf(stderr, "gitwasp: writing HTML report: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stderr, "gitwasp: HTML report written to %s\n", *htmlFlag)
+	}
 
 	if *jsonOut {
 		if err := report.WriteJSON(stdout, res); err != nil {
@@ -499,17 +516,121 @@ func buildArchiveFindings(meta source.ArchiveMeta) []model.Finding {
 	return extra
 }
 
+func writeHTMLReportFile(outPath string, res model.ScanResult, toolVersion string) error {
+	var buf bytes.Buffer
+	adviceFn := func(ruleID string) (report.RuleAdvice, bool) {
+		spec, ok := scanner.LookupRule(ruleID)
+		if !ok {
+			return report.RuleAdvice{}, false
+		}
+		return report.RuleAdvice{
+			WhyDangerous: spec.WhyDangerous,
+			Remediation:  spec.Remediation,
+			Targets:      spec.Targets,
+		}, true
+	}
+	if err := report.WriteHTML(&buf, res, toolVersion, adviceFn); err != nil {
+		return err
+	}
+	return os.WriteFile(outPath, buf.Bytes(), 0o644)
+}
+
+func runRulesCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("rules", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	jsonOut := fs.Bool("json", false, "output rule catalog as JSON")
+	familyFlag := fs.String("family", "", "filter by rule family (IDE, AI, PKG, CI, GIT, GO, CTR, ARC, OBF)")
+	if err := fs.Parse(reorderFlags(args, commonPolicyValueFlags)); err != nil {
+		return 1
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "Usage: gitwasp rules [--family <family>] [--json]")
+		return 1
+	}
+
+	rules := scanner.ListRules(*familyFlag)
+	if *jsonOut {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(rules); err != nil {
+			fmt.Fprintf(stderr, "gitwasp: encoding rules JSON: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+
+	if len(rules) == 0 {
+		fmt.Fprintf(stdout, "No rules found for family %q.\n", *familyFlag)
+		return 0
+	}
+	fmt.Fprintf(stdout, "%-8s  %-8s  %-4s  %s\n", "ID", "SEVERITY", "FAM", "TITLE")
+	fmt.Fprintln(stdout, strings.Repeat("-", 72))
+	for _, r := range rules {
+		fmt.Fprintf(stdout, "%-8s  %-8s  %-4s  %s\n", r.ID, r.DefaultSeverity, r.Family, r.Title)
+	}
+	fmt.Fprintf(stdout, "\nTotal: %d rules (run 'gitwasp explain <RULE-ID>' for details)\n", len(rules))
+	return 0
+}
+
+func runExplainCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("explain", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	jsonOut := fs.Bool("json", false, "output rule explanation as JSON")
+	if err := fs.Parse(reorderFlags(args, commonPolicyValueFlags)); err != nil {
+		return 1
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, "Usage: gitwasp explain [--json] <RULE-ID>")
+		return 1
+	}
+
+	spec, ok := scanner.LookupRule(fs.Arg(0))
+	if !ok {
+		fmt.Fprintf(stderr, "gitwasp: unknown rule ID %q (run 'gitwasp rules' to list all rules)\n", fs.Arg(0))
+		return 1
+	}
+
+	if *jsonOut {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(spec); err != nil {
+			fmt.Fprintf(stderr, "gitwasp: encoding rule JSON: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+
+	fmt.Fprintf(stdout, "\n%s · %s\n", spec.ID, spec.Title)
+	fmt.Fprintf(stdout, "Family     : %s\n", spec.Family)
+	fmt.Fprintf(stdout, "Severity   : %s\n", spec.DefaultSeverity)
+	fmt.Fprintf(stdout, "Targets    : %s\n", spec.Targets)
+	fmt.Fprintf(stdout, "\nSummary\n  %s\n", spec.Summary)
+	fmt.Fprintf(stdout, "\nWhy it matters\n  %s\n", spec.WhyDangerous)
+	fmt.Fprintf(stdout, "\nRemediation\n  %s\n", spec.Remediation)
+	if len(spec.References) > 0 {
+		fmt.Fprintf(stdout, "\nReferences\n")
+		for _, ref := range spec.References {
+			fmt.Fprintf(stdout, "  - %s\n", ref)
+		}
+	}
+	fmt.Fprintln(stdout)
+	return 0
+}
+
 func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "gitwasp - Pre-clone, pre-extract, and pre-open security inspector for untrusted Git repos and archives")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Usage:")
 	fmt.Fprintln(w, "  gitwasp scan [flags] <local-path | archive.zip/.tar.gz | repo-url | owner/repo>")
 	fmt.Fprintln(w, "  gitwasp clone [flags] <repo-url | owner/repo> [dest-dir]")
+	fmt.Fprintln(w, "  gitwasp rules [--family <family>] [--json]")
+	fmt.Fprintln(w, "  gitwasp explain [--json] <RULE-ID>")
 	fmt.Fprintln(w, "  gitwasp version")
 	fmt.Fprintln(w, "  gitwasp help")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Key Flags:")
 	fmt.Fprintln(w, "  --summary | --json | --sarif  Output format")
+	fmt.Fprintln(w, "  --html <path>                 Write self-contained editorial HTML report")
 	fmt.Fprintln(w, "  --config <path>               Explicit .gitwasp.json policy (never auto-loaded from target)")
 	fmt.Fprintln(w, "  --ignore-rule <ID>            Suppress rule ID (repeatable or comma-separated)")
 	fmt.Fprintln(w, "  --ignore-path <glob>          Suppress matching file path glob (repeatable or comma-separated)")
@@ -522,8 +643,9 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Examples:")
 	fmt.Fprintln(w, "  gitwasp scan cli/cli")
 	fmt.Fprintln(w, "  gitwasp scan https://gitlab.com/group/repo")
-	fmt.Fprintln(w, "  gitwasp scan ./coding-test.zip")
+	fmt.Fprintln(w, "  gitwasp scan --html report.html ./coding-test.zip")
 	fmt.Fprintln(w, "  gitwasp scan --summary --fail-on high ./untrusted-repo")
+	fmt.Fprintln(w, "  gitwasp explain AI-003")
 	fmt.Fprintln(w, "  gitwasp clone owner/repo")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Exit Codes:")
